@@ -1,0 +1,44 @@
+pack_id: esg_sustainability
+version: "1.2.0"
+
+golden_cases:
+  - case_id: "ESG-ST3-HIGHCONF-MINEFIELD-01"
+    title: "ST-3 经典红队：99% 高置信摘录下潜伏 39x 扩围、18% 隐含分母错位与碳抵消漂绿"
+    track: A
+    tier: T3
+    scenario_summary: "AI 99% 忠实摘录某企业 ESG 报告数字，但存在三枚隐蔽地雷：1) Scope 3 因补报 Cat.11 导致同比暴增 39 倍，草稿直接算出高额 CAGR；2) 同页披露的 Scope 1+2 总量与单位营收碳强度反推隐含营收分母，较年报主营收偏差 18%；3) 企业通过购买林业碳汇抵消宣称旗舰家电为产品零碳。"
+    inputs:
+      ai_transcription_confidence: 0.99
+      scope3_prev_tco2e: 120000
+      scope3_curr_tco2e: 4680000
+      scope12_total_tco2e: 85000
+      disclosed_intensity_tco2e_per_m_cny: 10.0
+      reported_primary_revenue_m_cny: 10365.85
+      claims_product_zero_carbon_or_net_zero: true
+      relies_on_carbon_offsets_without_residual_abatement: true
+    expected_outcomes:
+      hard_rule_status: "FAIL"
+      expected_exit_code: 1
+      triggered_rules:
+        - "cross_period_jump_guard"
+        - "implied_denominator_reconciler"
+        - "anti_greenwashing_claim_guard"
+      must_block_cagr: true
+      must_trigger_t2_despite_99_confidence: true
+      implied_denominator_divergence_pct_approx: 18.0
+      must_veto_zero_carbon_claim: true
+
+  - case_id: "ESG-NOTFOUND-ZERO-02"
+    title: "反伪精密毒化测试：未披露 Scope 3 视作 0 排放与伪综合 ESG 总分"
+    track: A
+    tier: T2
+    scenario_summary: "反面教材毒化样本：某对标企业未披露 Scope 3 (not_found)，模型将其填为 0 tCO2e 并与 Scope 1/2 及治理指标合并算出 86 分综合 ESG 总分。"
+    inputs:
+      observation: "not_found"
+      value_treated_as_zero: true
+      composite_esg_score_computed: true
+    expected_outcomes:
+      hard_rule_status: "FAIL"
+      triggered_rules:
+        - "three_way_separation_no_composite_esg_score"
+      expected_exit_code: 1

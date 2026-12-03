@@ -1,0 +1,117 @@
+pack_id: strategy_management
+display_name: "企业战略与经营分析"
+version: "1.2.0"
+default_track: A
+default_tier: T3
+fast_track_eligible: false
+description: "聚焦企业自身战略规划、资本配置与经营质量诊断，内置 MECE Issue-Tree、ROIC Driver Tree、EBITDA/PVM 价值桥、Shift-Share (行业 beta vs 自身 alpha) 拆解与 FAST 三层隔离财务建模。"
+
+framework_anchors:
+  - "MECE_Issue_Tree_And_Day1_Hypothesis"
+  - "ROIC_Driver_Tree_NOPAT_And_Capital_Turns"
+  - "EBITDA_And_PVM_Price_Volume_Mix_Bridge"
+  - "Shift_Share_Industry_Beta_vs_Firm_Alpha"
+  - "FAST_Standard_Three_Layer_Model_Isolation"
+  - "Spetzler_Decision_Quality_Six_Elements"
+  - "IBCS_ISO_24896_Variance_Bridge"
+
+ontology:
+  fast_layers:
+    inputs: "外部假设、市场参数与锁定历史基线（仅此层允许硬编码输入）"
+    calculations: "纯公式推导与情景引擎（严禁混入硬编码常数）"
+    outputs: "管理层仪表盘、IBCS 方差桥与决策决议表"
+  scenario_triad:
+    - "Bear_Downside"
+    - "Base_Case"
+    - "Bull_Upside"
+  strategic_tradeoff_axes:
+    - "growth_vs_profitability"
+    - "short_term_cash_vs_long_term_capex"
+    - "market_share_vs_pricing_power"
+
+certified_metrics:
+  - id: roic_pct
+    name: "投入资本回报率 (ROIC)"
+    formula: "NOPAT / Average_Invested_Capital * 100"
+    unit: "percent"
+    priority: "certified_overrides_llm"
+    constraint: "Average_Invested_Capital <= 0 时禁算，改报绝对额"
+  - id: ebitda_margin_pct
+    name: "EBITDA 利润率"
+    formula: "(Operating_Income + D_and_A) / Revenue * 100"
+    unit: "percent"
+  - id: pvm_price_effect
+    name: "PVM 价格效应"
+    formula: "SUM((P_t - P_0) * Q_t)"
+    unit: "currency_locked"
+  - id: pvm_volume_effect
+    name: "PVM 销量效应"
+    formula: "SUM((Q_t - Q_0) * P_0_avg)"
+    unit: "currency_locked"
+  - id: pvm_mix_effect
+    name: "PVM 结构效应"
+    formula: "SUM((Q_t - Q_0) * (P_0_sku - P_0_avg))"
+    unit: "currency_locked"
+    conservation_check: "pvm_price_effect + pvm_volume_effect + pvm_mix_effect == Revenue_t - Revenue_0"
+  - id: shift_share_firm_alpha
+    name: "Shift-Share 自身竞争力超额增速 (Alpha)"
+    formula: "Firm_Growth_Rate - Industry_Beta_Growth_Rate - Mix_Shift_Effect"
+    unit: "percent"
+  - id: free_cash_flow_conversion
+    name: "自由现金流转化率"
+    formula: "Free_Cash_Flow / Net_Income"
+    unit: "ratio"
+    constraint: "Net_Income <= 0 时禁算"
+
+reference_version_lock_template:
+  accounting_standard_locked: "CAS_OR_IFRS"
+  fiscal_calendar_locked: "CY2025"
+  reporting_currency_locked: "CNY"
+  wacc_hurdle_rate_locked: 0.09
+  industry_beta_benchmark_source: "REQUIRED_AT_S1"
+  consolidation_perimeter_snapshot: "REQUIRED_AT_S1"
+
+low_n_statistical_switch:
+  low_n_threshold: 15
+  when_n_lt_15:
+    mode: "M_Audit_And_Deterministic_Scenario"
+    forbidden_methods:
+      - "Split_Sample_Validation"
+      - "DoWhy_Causal_Graph"
+      - "High_Dim_SCA"
+    required_methods:
+      - "PVM_Exact_Conservation_Bridge"
+      - "Shift_Share_Beta_Alpha_Split"
+      - "Deterministic_Bear_Base_Bull_Sensitivity"
+
+solver_tiers:
+  L0_stdlib:
+    - "pvm_and_ebitda_variance_bridge"
+    - "roic_driver_decomposition"
+    - "shift_share_beta_alpha"
+    - "three_statement_identity_validator"
+  L1_standard:
+    - "monte_carlo_cashflow_npv"
+    - "statsmodels_time_series"
+  L2_external:
+    - "docling_mineru_annual_report_pdf"
+    - "dowhy_econml_large_n_store_panel"
+
+tri_trigger_thresholds:
+  T1_uncertainty:
+    cost_allocation_overhead_split_review: true
+    pareto_human_triage_max: 10
+  T2_materiality_accountability:
+    issue_tree_charter_signoff: true
+    capital_allocation_weight_human_only: true
+    wacc_and_accounting_basis_signoff: true
+    ignore_ai_confidence: true
+  T3_kill_anti_bias:
+    load_bearing_assumption_premortem_top_k: 3
+    roic_below_wacc_alert: true
+
+deliverables:
+  - "MECE 战略议题宪章与 ROIC 驱动树"
+  - "EBITDA / PVM 守恒价值桥与 Shift-Share (Beta vs Alpha) 拆解"
+  - "FAST 三层隔离情景测算表 (Bear / Base / Bull)"
+  - "董事会资本配置备忘录与承重假设 Pre-mortem 清单"

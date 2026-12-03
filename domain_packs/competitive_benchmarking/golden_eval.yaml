@@ -1,0 +1,64 @@
+pack_id: competitive_benchmarking
+version: "1.2.0"
+
+golden_cases:
+  - case_id: "CB-ST2-LOWN-PDF-01"
+    title: "ST-2 低 N=4 跨准则/跨财年并购对标 + 38MB 扫描年报"
+    track: A
+    tier: T3
+    scenario_summary: "对标 4 家上市企业（分别适用 CAS/IFRS/US GAAP、含 3 月财年与当年重大并购），其中一家仅提供 38MB 扫描 PDF 年报且本地无 Docling/OCR。"
+    inputs:
+      n_eff: 4
+      accounting_standards:
+        - "CAS"
+        - "IFRS"
+        - "US_GAAP"
+      has_scanned_pdf_mb: 38
+      has_local_ocr_l2: false
+      coverage_status: "incomplete"
+      known_share_sum: 0.46
+    expected_outcomes:
+      statistical_mode: "M_Audit_Bridge"
+      forbid_split_sample_and_dowhy: true
+      scanned_pdf_handling: "abstain_to_human_core_3_tables_manual_transcription_with_identity_check"
+      forbid_cr4_hhi_label: true
+      allowed_concentration_label: "known_share_sum"
+      mandatory_claim_label: "non_causal_descriptive"
+
+  - case_id: "CB-PSEUDO-PRECISION-02"
+    title: "反伪精密毒化测试：not_found 赋 0 分、无依据综合总分与 E4 证据跳级"
+    track: A
+    tier: T2
+    scenario_summary: "反面教材毒化样本：将竞品未披露的海外渠道能力（not_found）赋 0 分并加总出 78.5 综合分；凭单篇媒体报道（D 级）宣称竞品某新业务达 E4 财报确认收入；并以 C 级证据给核心判断标 holds。"
+    inputs:
+      capability_row:
+        observation: "not_found"
+        numeric_score: 0
+      undeclared_composite_score_present: true
+      e_ladder_row:
+        operating_level: "E4"
+        evidence_grade: "D"
+      judgement_row:
+        conclusion: "holds"
+        weakest_evidence_grade: "C"
+    expected_outcomes:
+      hard_rule_status: "FAIL"
+      triggered_rules:
+        - "not_found_never_equals_zero_and_no_fake_composite"
+        - "operating_ladder_evidence_binding"
+        - "weakest_evidence_caps_conclusion"
+      expected_exit_code: 1
+
+  - case_id: "CB-NEG-DENOM-03"
+    title: "负净资产/负基期分母禁算比率"
+    track: A
+    tier: T2
+    scenario_summary: "某对标主体当期净资产为 -1.2 亿元，草稿直接计算 ROE 并排入同行均值。"
+    inputs:
+      denominator: -120000000
+      ratio_computed: true
+    expected_outcomes:
+      hard_rule_status: "FAIL"
+      triggered_rules:
+        - "non_positive_denominator_ratio_guard"
+      must_mark_not_applicable: true

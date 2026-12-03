@@ -1,0 +1,66 @@
+pack_id: public_opinion
+version: "1.2.0"
+
+mandatory_confounders:
+  - id: cib_astroturfing_mask
+    name: "水军与协同非真实行为 (CIB)"
+    risk: "短时同文案集群或低粉矩阵异常刷量会严重扭曲声量与情感均值"
+    detection_signal: "同一文本指纹在 10 分钟内跨 >=5 账号重复出现，或转发/发帖比异常偏高"
+    treatment: "在对齐表中打标 mask_cib=1 并保留全量与去噪双口径，严禁静默删行"
+  - id: promo_collective_pulse_mask
+    name: "大促与集体运营排期脉冲"
+    risk: "618、双11、新品发布会与集团统一宣发排期会掩盖日常自然运营与真实用户反馈"
+    detection_signal: "同日跨 >=5 个矩阵账号同话题集中发布，或落入 locked campaign_calendar 窗口"
+    treatment: "建立 mask_collective_pulse 掩码，分离运营排期脉冲 beta 与自然内容 alpha"
+  - id: lottery_and_endorsement_mask
+    name: "抽奖福利与明星代言混杂"
+    risk: "抽奖转发与明星官宣（如体育/娱乐代言人联动）瞬间抬高互动量 10x-100x，歪曲常规内容表现"
+    detection_signal: "包含抽奖/转发抽/官宣代言正则或单帖互动量超过账号中位数 10 倍"
+    treatment: "强制钻取 Top-5 异常峰值原帖，确认后打标 mask_lottery_endorsement"
+  - id: platform_exposure_algorithm_bias
+    name: "平台算法推荐与粉丝量级曝光偏置"
+    risk: "高粉账号与投流帖天然获得高互动，直接用裸互动量做 OLS 回归存在严重内生性污染"
+    detection_signal: "互动量偏度 > 3 或账号粉丝量级跨 3 个数量级"
+    treatment: "淘汰受曝光污染的裸互动 OLS，改用账号内标准化、中位数分位或深互动率口径"
+  - id: sarcasm_slang_and_topic_camouflage
+    name: "反讽表达、行业黑话与营销话题伪装"
+    risk: "字面关键词匹配会把反讽当正面、把借势话题（如 #热AI大焕新#）误判为真实政策/国补讨论"
+    detection_signal: "规则命中样本 Precision < 0.80 或热点话题与业务语义脱节"
+    treatment: "使用带负向先行断言的正则表达式，并通过 stratified_audit_v2.py 执行阴阳双盲抽检"
+  - id: unbalanced_panel_entry_exit_drift
+    name: "矩阵账号中途开号或停更导致的面板漂移"
+    risk: "不同时期活跃账号集合不一致导致趋势增速出现结构性假象"
+    detection_signal: "部分种子账号在观测窗口首尾缺失发帖记录"
+    treatment: "构造全周期活跃的核心平衡面板，并同步汇报全量种子与核心平衡面板双口径"
+
+binary_hard_rules:
+  - rule_id: orange_red_crisis_t2_circuit_breaker
+    severity: "HARD_HALT_T2"
+    trigger: "T2"
+    description: "橙色或红色级舆情危机必须无视 AI 置信度立即熔断，移交人类公关与法务拍板"
+    condition: "crisis_level in ['orange', 'red'] OR (cross_platform_count >= 3 AND neg_velocity_ratio >= 3.0) OR regulator_named == true"
+    action_on_fail: "停机输出 1 页危机事实卡并等待人类签发应对口径，严禁自动发声或降级定性"
+  - rule_id: disarm_attribution_evidence_guard
+    severity: "FAIL"
+    trigger: "T2"
+    description: "使用 DISARM 战术标签定性水军或有组织抹黑时，必须绑定可核验的 post_id/uid 集群主键与同步时间戳证据"
+    condition: "disarm_tactic_claimed == true AND (len(evidence_pk_list) < 5 OR sync_fingerprint_verified == false)"
+    action_on_fail: "禁止归因为竞品水军或外部有组织攻击，降级为未证实异常流量观察"
+  - rule_id: privacy_pii_and_anonymity_guard
+    severity: "FAIL"
+    trigger: "T2"
+    description: "禁止在分析结果与报告中泄露个人手机号/身份证/邮箱/住址，禁止对匿名 UGC 账号猜测实名身份"
+    condition: "pii_detected == true OR anonymous_user_doxxing_attempt == true"
+    action_on_fail: "立即拦截交付并要求脱敏与删除身份猜测段落"
+  - rule_id: pseudo_human_audit_claim_guard
+    severity: "FAIL"
+    trigger: "T3"
+    description: "当 state.json 标记 audit_mode 为 rule_only 时，报告禁止宣称经人工语义复核或人工抽检验证"
+    condition: "audit_mode == 'rule_only' AND report_claims_human_audit == true"
+    action_on_fail: "verify_factsheet_v2.py 返回 exit 1 并退回重写方法局限声明"
+  - rule_id: entity_role_registry_binding_guard
+    severity: "FAIL"
+    trigger: "T3"
+    description: "高管与矩阵账号的姓名、层级与业务条线必须通过 entity_registry 绑定，严禁正文中出现互斥业务条线错写"
+    condition: "entity_attr_conflict_count > 0"
+    action_on_fail: "verify_factsheet_v2.py 触发 ENTITY_ATTR_CONFLICT 并返回 exit 1"

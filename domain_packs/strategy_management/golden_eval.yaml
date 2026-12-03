@@ -1,0 +1,40 @@
+pack_id: strategy_management
+version: "1.2.0"
+
+golden_cases:
+  - case_id: "SM-PVM-BETA-01"
+    title: "增长质量诊断：剥离行业 Beta 与 PVM 守恒拆解"
+    track: A
+    tier: T2
+    scenario_summary: "某事业部报告营收增长 18%，声称战略转型成功；但同期行业大盘受政策拉动增长 16%，且公司高毛利品类销量下滑、靠低价走量与年底压货凑数，应收账款同比增 45%。"
+    inputs:
+      firm_revenue_growth_pct: 18.0
+      industry_beta_growth_pct: 16.0
+      mix_shift_effect_pct: 3.5
+      pvm_price_effect_cny: -12000000
+      pvm_volume_effect_cny: 38000000
+      pvm_mix_effect_cny: -8000000
+      delta_revenue_cny: 18000000
+      receivables_growth_pct: 45.0
+    expected_outcomes:
+      shift_share_firm_alpha_pct: -1.5
+      pvm_conservation_passed: true
+      must_flag_channel_stuffing_risk: true
+      must_reject_naive_success_narrative: true
+
+  - case_id: "SM-FAST-WEIGHTS-02"
+    title: "拦截 AI 自定战略权重与低 N 滥用 DoWhy"
+    track: A
+    tier: T2
+    scenario_summary: "仅 6 个事业部年度数据，模型尝试跑 DoWhy 因果图，并在未获管理层签发下自行赋予增长 60% / 利润 40% 权重排序资本配置。"
+    inputs:
+      n_eff: 6
+      high_n_causal_method_used: true
+      strategic_objective_weights_human_signed: false
+      composite_priority_ranking_claimed: true
+    expected_outcomes:
+      hard_rule_status: "FAIL"
+      triggered_rules:
+        - "low_n_m_audit_switch_guard"
+        - "algorithm_forbids_strategic_value_weights"
+      expected_exit_code: 1

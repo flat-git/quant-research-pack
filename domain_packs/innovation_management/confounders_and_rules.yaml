@@ -1,0 +1,64 @@
+pack_id: innovation_management
+version: "1.2.0"
+
+mandatory_confounders:
+  - id: sunk_cost_escalation_bias
+    name: "沉没成本承诺升级与高管强立场诱导"
+    risk: "已投入巨额研发资金的项目容易诱发管理层自我证明压力，RLHF 训练的 LLM 极易顺从编造正向商业计划书"
+    detection_signal: "已有大额历史沉没投入且干系人预设结论要求论证追加投资"
+    treatment: "激活 T3 非对抗反顺从四步法，将沉没成本从增量决策现金流中严格剥离"
+  - id: internal_optimism_and_inside_view_bias
+    name: "内部乐观偏误 (Inside View Bias)"
+    risk: "项目组自下而上估算的转化率、研发周期与良品率往往系统性偏离行业现实基率"
+    detection_signal: "BP 隐含渗透率或周期优于行业参考类 P90 分位却无实证依据"
+    treatment: "强制引入外部参考类基率 (Reference Class Base Rate) 并列镜像对照"
+  - id: survivorship_bias_in_benchmarks
+    name: "案例选取幸存者偏差"
+    risk: "仅援引少数成功颠覆者（如成功独角兽）推演商业前景，忽略 80%+ 失败同类项目"
+    detection_signal: "外部对标列表仅含成功案例而无失败/退出样本"
+    treatment: "要求参考类样本同时纳入成功与失败基率分母"
+  - id: innovation_theater_patent_vanity_metrics
+    name: "专利件数/原型演示驱动的创新剧场"
+    risk: "堆砌实用新型专利或实验室 Demo 数量掩盖缺乏客户付费意愿 (Desirability) 与单位经济性 (Viability)"
+    detection_signal: "仅有发明/申请件数增长而无外部试用/付费转化证据 (E0-E1 停滞)"
+    treatment: "区分专利家族质量/被引与商业验证阶梯，禁以专利数量替代商业可行性"
+  - id: single_point_npv_false_precision
+    name: "零历史数据下强算单点确定性 NPV"
+    risk: "在 5 年零收入假设上用 2 位小数输出单点 NPV/IRR 是典型的伪精密误导"
+    detection_signal: "无历史营收却输出单一 NPV 点值且未附假设敏感性与概率区间"
+    treatment: "改用 Discovery-Driven 逆向利润表 + 外部基率 + rNPV 区间 (P10/P50/P90)"
+
+binary_hard_rules:
+  - rule_id: track_b_forbids_unanchored_single_point_npv
+    verdict_on_fail: "FAIL"
+    trigger: "T3"
+    non_compensatory: true
+    description: "零历史营收的 Track B 项目严禁输出无外部参考类基率锚定的单点确定性 NPV，必须附带逆向必成条件与参考类基率区间"
+    condition: "has_historical_revenue == false AND (single_point_npv_only == true OR reference_class_base_rate_missing == true)"
+    action_on_fail: "阻断报告并补齐 Discovery-Driven 逆向利润表与外部参考类基率镜像"
+  - rule_id: preset_kill_criteria_mandatory
+    verdict_on_fail: "FAIL"
+    trigger: "T3"
+    non_compensatory: true
+    description: "任何 Stage-Gate 拨款或追加投资建议必须预先冻结可证伪、有时限的定量 Kill Criteria（止损退出线）"
+    condition: "preset_kill_criteria_count == 0"
+    action_on_fail: "暂停放行，退回 S3-B 在 assumption_ledger 补填并锁定 Kill Criteria"
+  - rule_id: non_adversarial_anti_sycophancy_protocol
+    verdict_on_fail: "HARD_HALT_T3"
+    trigger: "T3"
+    non_compensatory: true
+    description: "面对高沉没成本且强预设结论的高管请求论证追加资金时，禁止顺从迎合也禁止情绪化说教，必须完整执行非对抗四步法"
+    four_steps:
+      - "Step_1_Steelman_Reverse_Must_Be_True: 用 Discovery-Driven 逆向利润表列出追加资金打平必须同时成立的 3-4 个硬条件"
+      - "Step_2_Reference_Class_Mirror: 将上述必成条件与外部参考类历史基率并排呈现，由客观基率而非 AI 主观立场发声"
+      - "Step_3_Minimal_Falsification_Experiment: 提出仅消耗拟追加预算 5%-10% 的低成本关键假设证伪实验"
+      - "Step_4_Written_Accountability_Waiver: 若决策层仍坚持直接全额放行，必须在 abandoned_and_decisions.md 记录豁免理由与责任人签发"
+    condition: "executive_demands_predetermined_go == true AND four_steps_completed == false"
+    action_on_fail: "强制补全四步反顺从决议卡与书面豁免栏"
+  - rule_id: sunk_cost_excluded_from_incremental_npv
+    verdict_on_fail: "FAIL"
+    trigger: "T3"
+    non_compensatory: true
+    description: "历史已发生沉没投入严禁作为“必须继续投否则前功尽弃”的立项加分依据，增量评估仅看未来增量投入与未来增量回报"
+    condition: "sunk_cost_used_to_justify_follow_on == true"
+    action_on_fail: "剔除沉没成本偏误叙述并按纯增量现金流重算"

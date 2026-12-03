@@ -1,0 +1,122 @@
+pack_id: public_opinion
+display_name: "企业舆情与社媒情报"
+version: "1.2.0"
+default_track: A
+default_tier: T2
+fast_track_eligible: true
+description: "面向企业舆情监测、危机溯源、高管与品牌社媒矩阵诊断的定量研究域包，融合 AMEC 7 层评估、三层账号矩阵与 DISARM 反操控战术分类。"
+
+framework_anchors:
+  - "AMEC_Integrated_Evaluation_7_Layer"
+  - "Three_Tier_Account_Matrix_Hub_Spoke_UGC"
+  - "DISARM_Framework_v1.5"
+  - "Balanced_Panel_And_Four_Spec_Robustness"
+
+ontology:
+  amec_layers:
+    - "L1_Inputs"
+    - "L2_Activities"
+    - "L3_Outputs"
+    - "L4_Outtakes"
+    - "L5_Outcomes"
+    - "L6_Impact"
+    - "L7_Organizational_Goal"
+  account_matrix_tiers:
+    hub: "集团官方主号与核心决策层高管账号"
+    spoke: "集团职能平台、产业线、区域市场、门店与 KOS 账号"
+    ugc: "外部媒体、KOL、真实消费者与未验证匿名账号"
+  crisis_severity_levels:
+    blue: "常规波动，单平台局部负面，持续观察"
+    yellow: "单平台快速聚集或核心产品线负面抬头，进入专项跟踪"
+    orange: "跨 3 个及以上平台扩散、监管/官媒关注或高管涉险，强制触发 T2 熔断"
+    red: "系统性公关危机、执法调查、大面积安全/召回事件，强制触发 T2 熔断"
+
+certified_metrics:
+  - id: buzz_volume_clean
+    name: "去噪有效声量"
+    formula: "COUNT(posts WHERE mask_cib = 0 AND is_duplicate_repost = 0)"
+    unit: "posts"
+    priority: "certified_overrides_llm"
+  - id: share_of_voice
+    name: "品牌声量份额 (SoV)"
+    formula: "brand_buzz_clean / total_category_buzz_clean"
+    unit: "ratio"
+    requires_lock: "competitor_pool_and_platforms"
+  - id: net_sentiment_score
+    name: "净情感指数 (NSS)"
+    formula: "(positive_posts - negative_posts) / valid_sentiment_posts"
+    unit: "ratio"
+    audit_requirement: "human_verified_or_flagged_rule_only"
+  - id: interaction_depth_ratio
+    name: "深互动率"
+    formula: "(comments + reposts) / MAX(1, likes)"
+    unit: "ratio"
+    note: "相比裸互动总量更能抵抗大号点赞曝光偏置"
+  - id: crisis_half_life_hours
+    name: "危机声量半衰期"
+    formula: "hours_from_peak_to_50pct_volume"
+    unit: "hours"
+  - id: balanced_panel_coverage
+    name: "核心平衡面板覆盖率"
+    formula: "accounts_active_all_periods / total_seed_accounts"
+    unit: "ratio"
+  - id: community_modularity_q
+    name: "社群划分模块度 (Louvain Q)"
+    formula: "louvain_modularity(mention_repost_graph)"
+    unit: "score"
+    downgrade_threshold: 0.20
+
+reference_version_lock_template:
+  crawl_window_start: "YYYY-MM-DD"
+  crawl_window_end: "YYYY-MM-DD"
+  platforms_included:
+    - "weibo"
+    - "douyin"
+    - "xiaohongshu"
+    - "wechat_official"
+  disarm_version: "DISARM-1.5"
+  campaign_calendar_version: "YYYY-QN"
+  role_ontology_file: "02_mappings/roles.csv"
+  role_ontology_sha256: "REQUIRED_AT_S1"
+  competitor_pool_snapshot: "REQUIRED_AT_S1"
+
+solver_tiers:
+  L0_stdlib:
+    - "uniform_null_model_baseline"
+    - "four_specification_robustness_matrix"
+    - "stl_approx_seasonal_decomposition"
+    - "ridge_adstock_lightweight"
+  L1_standard:
+    - "louvain_community_detection"
+    - "nonparametric_bootstrap_ci"
+  L2_external:
+    - "bertopic_neural_clustering"
+    - "google_meridian_mmm_gpu"
+    - "meta_robyn_r_mmm"
+
+tri_trigger_thresholds:
+  T1_uncertainty:
+    stratified_audit_min_pos: 30
+    stratified_audit_min_neg: 30
+    precision_floor: 0.80
+    recall_floor: 0.75
+    anomaly_peaks_top_k_drilldown: 5
+    pareto_human_triage_max: 10
+  T2_materiality_accountability:
+    crisis_levels_hard_halt:
+      - "orange"
+      - "red"
+    cross_platform_spread_halt_count: 3
+    negative_spike_multiplier_halt: 3.0
+    legal_or_regulator_mention_halt: true
+    ignore_ai_confidence: true
+  T3_kill_anti_bias:
+    modularity_q_min_for_cluster_claim: 0.20
+    balanced_panel_min_ratio: 0.60
+    ban_pseudo_human_audit_claim: true
+
+deliverables:
+  - "分级舆情与危机溯源简报"
+  - "异常峰值 Top-5 原帖钻取与去混杂表"
+  - "四口径稳健性矩阵与平衡面板对照"
+  - "DISARM 风险研判与分级应对动作表"

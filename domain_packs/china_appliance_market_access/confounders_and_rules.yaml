@@ -1,0 +1,81 @@
+pack_id: china_appliance_market_access
+version: "1.2.0"
+
+mandatory_confounders:
+  - id: avc_vs_gfk_channel_discrepancy
+    name: "奥维云网 (AVC) 与 GfK 中怡康监测口径断层"
+    risk: "AVC 偏重线上电商与下沉快报，GfK 偏重传统线下百强 POS，且抖音直播、拼多多百亿补贴与精装工程存在监测盲区，直接混拼必然失真"
+    detection_signal: "同品类同季度 AVC 与 GfK 规模或均价差异 > 15%"
+    treatment: "按渠道分层建账，显式标注各渠道覆盖率并严守 not_found != 0，触发 T1 复核"
+  - id: channel_clone_sku_multi_code
+    name: "渠道型号马甲与一机多码"
+    risk: "同一核心硬件在京东/天猫/抖音/线下仅换后缀字母或面板外观并赋多套条码，未归并会导致价带拥挤度失真或销量双倍计数"
+    detection_signal: "不同 SKU 共享同一中国能效备案号或相同容积/功率/外形尺寸指纹"
+    treatment: "经 entity_crosswalk 按能效备案号 + 硬件指纹归并至 Canonical Model，并用防扇出守恒桥校验 N:1 唯一性"
+  - id: subsidy_and_promo_demand_pull_forward
+    name: "国补与 618/双11 大促透支脉冲"
+    risk: "国补放量期透支未来 1-2 年换新需求，额度用尽或退坡空窗期销量断崖，易把政策 beta 误判为新品自然增长 alpha"
+    detection_signal: "政策启动期销量同比激增 > 40% 且额度收紧后急跌"
+    treatment: "剥离国补与大促脉冲变量，经济模型强制输出有国补/额度耗尽/退坡空窗三情景"
+  - id: list_price_vs_effective_paid_price
+    name: "吊牌价与券后/国补实付价四段错位"
+    risk: "业务部按吊牌价测毛利，但消费者实际对比的是竞品叠加平台券与 15% 国补后的实付到手价，导致真实价格竞争力严重误判"
+    detection_signal: "吊牌价高于实际成交价 20% 以上，或未区分国补前成交价与消费者实付价"
+    treatment: "在金额守恒桥强制拆解吊牌价 -> 券后价 -> 国补前成交价 -> 消费者实付价四段链路"
+  - id: regional_climate_water_cabinet_heterogeneity
+    name: "南北气候、水质硬度与精装橱柜尺寸异质性"
+    risk: "北方硬水采暖（净水/壁挂炉）、南方回南天（洗烘）与精装标准橱柜深度（600mm 超薄平嵌）决定真实 SAM，全国均值一刀切必误判"
+    detection_signal: "跨省退货率或安装改橱柜投诉率方差显著"
+    treatment: "在 TAM -> SAM 漏斗中按区域气候/水质/嵌入尺寸做分层过滤"
+  - id: reverse_logistics_and_subsidy_financing_cost
+    name: "大家电逆向退换折损与国补垫资账期利息漏计"
+    risk: "大家电单次退货逆向运费+拆装折损可达货值 8%-15%，叠加国补商户垫资 30-90 天清算利息，漏计会大幅虚高单台贡献毛利"
+    detection_signal: "业务毛利测算表未列示退货折损率、送装一体费或国补垫资资金成本"
+    treatment: "强制纳入 unit_access_economics.py 认证公式扣除项"
+
+binary_hard_rules:
+  - rule_id: ccc_mandatory_certification
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "列入 CNCA 强制认证目录的家电必须具备覆盖现行及近期切标 EMC/安全标准的有效 CCC 证书"
+    remediation_default_capex_cny: 180000
+    remediation_default_weeks: 8
+  - rule_id: gb_mandatory_energy_standard_transition
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "拟上市日期晚于新版强制 GB 能效标准生效日时，必须按新版国标重判能效等级并完成换证，防止旧证撤销停售"
+    key_cutoffs:
+      - "GB 12021.2-2025 (冰箱): 2026-06-01 实施，旧证 2026-09-01 撤销"
+      - "GB 30720-2025 (燃气灶): 2026-03-01 实施"
+      - "GB 4343.1-2024 (EMC): 2026-06-01 实施"
+      - "GB 4706.1-2024 (安全): 2026-08-01 实施，旧证 2027-07-31 截止"
+      - "GB 12021.4-2026 (洗衣机): 2027-04-01 实施"
+  - rule_id: srrc_radio_type_approval
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "智能家电搭载 Wi-Fi、蓝牙及 24GHz/60GHz 毫米波雷达不享微功率豁免，必须取得工信部 SRRC 型号核准 (CMIIT ID)"
+    remediation_default_capex_cny: 120000
+    remediation_default_weeks: 10
+  - rule_id: national_subsidy_2026_eligibility
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "2026 国补仅覆盖 6 类核心大家电且锁死新国标 1 级能效/水效（15%/上限 1500 元）；商业计划依赖国补但实测不达标或沿用 2025 旧口径直接一票否决"
+  - rule_id: provincial_whitelist_three_consistencies
+    verdict_on_fail: "CONDITIONAL_WAIT"
+    trigger: "T2"
+    non_compensatory: true
+    description: "参与国补须具备省商务厅白名单资质、签署禁先涨后补承诺并打通三一致数电发票与 SN 核销接口"
+  - rule_id: service_network_coverage_guard
+    verdict_on_fail: "CONDITIONAL_WAIT"
+    trigger: "T3"
+    non_compensatory: true
+    description: "全国全渠道上市须满足地级市 100%、目标重点县城 >=85% 送装一体覆盖，低于 85% 存在电商体验分与物流熔断高风险"
+  - rule_id: platform_dsr_circuit_breaker
+    verdict_on_fail: "CONDITIONAL_WAIT"
+    trigger: "T3"
+    non_compensatory: true
+    description: "30 天纠纷退款率超过 0.8% 或体验分跌破平台红线将触发禁报大促乃至清退"

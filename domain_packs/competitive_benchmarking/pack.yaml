@@ -1,0 +1,144 @@
+pack_id: competitive_benchmarking
+display_name: "竞品与对标分析"
+version: "1.2.0"
+default_track: A
+default_tier: T3
+fast_track_eligible: false
+description: "面向同行跨企对标、竞争格局核验、经营验证定级与能力矩阵拆解的一等独立域包；立足第一性原理、FAST/IBCS/Hebbia 单元格溯源与数学级反伪精密硬规则，彻底杜绝无分母伪造 CRn/HHI、缺失当零与伪综合总分。"
+
+framework_anchors:
+  - "Peer_Group_Boundary_And_Competition_Type_Taxonomy"
+  - "Operating_Verification_Ladder_E0_to_E6"
+  - "Weakest_Link_Evidence_Grading_S_to_Z"
+  - "Low_N_M_Audit_Accounting_Reconciliation_Bridge"
+  - "Hebbia_Cell_Level_Physical_Page_Traceability"
+  - "IBCS_ISO_24896_Variance_Presentation"
+  - "Spetzler_Decision_Quality_And_ACH_Counter_Evidence"
+
+ontology:
+  competition_types:
+    - "direct"
+    - "substitute"
+    - "adjacent"
+  observation_statuses:
+    - "explicit"
+    - "partial"
+    - "not_found"
+    - "explicitly_absent"
+  value_natures:
+    - "fact"
+    - "calculation"
+    - "inference"
+    - "scenario"
+    - "unknown"
+  operating_ladder_e0_to_e6:
+    E0: "意图/研发/资本承诺/战略公告 (最低证据 D)"
+    E1: "供给就绪/产品发布/产能建成/认证获批 (最低证据 C)"
+    E2: "试用/试点导入/送样交付/非商业使用 (最低证据 C)"
+    E3: "商业交易/正式合同/核验订单 (最低证据 B)"
+    E4: "财报确认收入/规模化商业交付 (最低证据 A)"
+    E5: "正向单品经济性/分部盈利/毛利核验 (最低证据 A)"
+    E6: "可持续经营现金流与复购留存核验 (最低证据 S)"
+  operating_level_min_evidence:
+    E0: "D"
+    E1: "C"
+    E2: "C"
+    E3: "B"
+    E4: "A"
+    E5: "A"
+    E6: "S"
+  evidence_grade_rank:
+    S: 5
+    A: 4
+    B: 3
+    C: 2
+    D: 1
+    Z: 0
+  conclusion_cap_by_grade:
+    S: "holds"
+    A: "holds"
+    B: "holds"
+    C: "conditional"
+    D: "undetermined"
+    Z: "undetermined"
+
+certified_metrics:
+  - id: entity_market_share
+    name: "同口径市场份额"
+    formula: "Decimal(entity_value) / Decimal(market_total_same_scope)"
+    unit: "ratio"
+    priority: "certified_overrides_llm"
+    note: "必须同地域、同期间、同业务口径；缺失统一市场分母时禁止计算份额"
+  - id: known_share_sum
+    name: "已知主体份额合计"
+    formula: "SUM(entity_market_share for covered peers)"
+    unit: "ratio"
+    constraint: "MUST <= 1.0; coverage != complete 时严禁命名为全行业 CRn"
+  - id: known_hhi_lower_bound
+    name: "已知主体 HHI 下限"
+    formula: "SUM((entity_market_share * 100) ^ 2)"
+    unit: "hhi_0_10000"
+    constraint: "仅在 coverage == complete 时允许称为行业 HHI，否则只能标 known_hhi_lower_bound"
+  - id: calendarized_ltm_metric
+    name: "日历化/LTM 同期间财务指标"
+    formula: "calendarize(fy_metric, target_window, fx_rate_locked)"
+    unit: "currency_locked"
+  - id: operating_verification_level
+    name: "核心业务经营验证等级"
+    formula: "MAX(E0..E6 WHERE evidence_grade >= min_required_grade)"
+    unit: "level"
+
+reference_version_lock_template:
+  peer_group_snapshot_date: "YYYY-MM-DD"
+  target_entity_id: "REQUIRED_AT_S1"
+  peer_entities_locked:
+    - "PEER_A"
+    - "PEER_B"
+    - "PEER_C"
+  reporting_currency_locked: "CNY"
+  fx_rate_source_and_date: "PBOC_OR_CFETS_YYYY-MM-DD"
+  calendarization_window: "CY2025_OR_LTM"
+  accounting_standards_by_peer:
+    target: "CAS"
+    peer_global: "IFRS_OR_US_GAAP"
+  industry_denominator_source: "EXPLICIT_SOURCE_OR_NONE"
+  cutoff_date: "YYYY-MM-DD"
+
+low_n_statistical_switch:
+  low_n_threshold: 15
+  medium_n_threshold: 30
+  when_n_lt_15:
+    mode: "M_Audit_Bridge"
+    forbidden_methods:
+      - "Split_Sample_Validation"
+      - "DoWhy_Causal_Graph"
+      - "Permutation_Test"
+      - "High_Dim_SCA"
+    required_methods:
+      - "Cross_Standard_CAS_IFRS_GAAP_Bridge"
+      - "Calendarization_FY_Alignment"
+      - "MA_Consolidation_Scope_Bridge"
+      - "Three_Statement_Arithmetic_Identity_Check"
+      - "Deterministic_Dual_Basis_Sensitivity"
+    mandatory_claim_label: "non_causal_descriptive"
+
+tri_trigger_thresholds:
+  T1_uncertainty:
+    unmapped_segment_disclosure_review: true
+    scanned_pdf_manual_transcription_required: true
+    pareto_human_triage_max: 10
+  T2_materiality_accountability:
+    peer_group_scope_signoff: true
+    accounting_reconciliation_basis_signoff: true
+    competitive_positioning_axes_signoff: true
+    ignore_ai_confidence: true
+  T3_kill_anti_bias:
+    weakest_evidence_below_b_downgrade_holds: true
+    reversal_signal_required_per_judgement: true
+    ach_counter_evidence_required: true
+
+deliverables:
+  - "对标对象池边界与版本锁声明"
+  - "跨准则/财年/并购 M-Audit 口径桥与三表恒等底稿（带物理页码溯源）"
+  - "经营验证阶梯 (E0-E6) 与非伪精密能力观察矩阵"
+  - "竞争份额/集中度下限核验与 ACH 竞争判断决议卡"

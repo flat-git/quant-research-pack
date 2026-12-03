@@ -1,0 +1,116 @@
+pack_id: innovation_management
+display_name: "创新管理与研发组合"
+version: "1.2.0"
+default_track: B
+default_tier: T2
+fast_track_eligible: true
+description: "默认走 Track B 贫数据假设-知识台账旁路（S0 -> S1-B -> S3-B -> S4-B -> S5），融合 ISO 56002、Stage-Gate、H1-H2-H3 (70-20-10) 组合配置、TRL、Discovery-Driven 逆向利润表、外部参考类基率校验、预设 Kill Criteria 与非对抗反顺从协议。"
+
+framework_anchors:
+  - "Track_B_Assumption_Rich_Bypass"
+  - "ISO_56002_Innovation_Management_System"
+  - "Stage_Gate_Kill_Pivot_Persevere_Governance"
+  - "Three_Horizons_H1_H2_H3_70_20_10_Portfolio"
+  - "Technology_Readiness_Level_TRL_1_to_9"
+  - "McGrath_Discovery_Driven_Reverse_Income_Statement"
+  - "Flyvbjerg_Reference_Class_Forecasting"
+
+ontology:
+  horizons_70_20_10:
+    H1_core_70pct: "核心业务延伸与渐进改良（有历史基线，可局部切 Hybrid/Track A）"
+    H2_adjacent_20pct: "相邻市场或新商业模式拓展（部分可比数据 + 关键验证假设）"
+    H3_transformational_10pct: "突破性/前沿探索（零历史营收，强制走 Track B 旁路）"
+  trl_scale:
+    TRL_1_to_3: "基础原理观察、概念提出与实验室原理验证"
+    TRL_4_to_6: "实验室组件验证至相关环境工程样机验证"
+    TRL_7_to_9: "真实运行环境系统示范至规模化商业定型"
+  stage_gate_decisions:
+    - "Kill"
+    - "Pivot"
+    - "Persevere"
+    - "Hold"
+
+assumption_ledger_schema_contract:
+  storage_path_standard: "04_analysis/tables/assumption_ledger.csv"
+  storage_table_compact: "analysis_assumption_ledger"
+  required_columns:
+    - "assumption_id"
+    - "horizon_tag"
+    - "category_desirability_feasibility_viability"
+    - "statement"
+    - "is_load_bearing"
+    - "current_evidence_grade"
+    - "reference_class_base_rate"
+    - "implied_reverse_pl_threshold"
+    - "minimal_experiment_design"
+    - "experiment_cost_pct_of_ask"
+    - "preset_kill_criterion"
+    - "owner_and_deadline"
+    - "status_open_validated_falsified_waived"
+
+certified_metrics:
+  - id: assumption_to_knowledge_ratio
+    name: "假设-知识转化率 (A/K Ratio)"
+    formula: "validated_load_bearing_assumptions / total_load_bearing_assumptions"
+    unit: "ratio"
+    priority: "certified_overrides_llm"
+  - id: reference_class_base_rate_success_pct
+    name: "外部参考类历史成功率基率"
+    formula: "external_comparable_projects_reaching_milestone / total_reference_class_projects * 100"
+    unit: "percent"
+    mandatory: true
+  - id: reverse_pl_required_adoption_rate
+    name: "Discovery-Driven 逆向利润表必达渗透率"
+    formula: "required_breakeven_revenue / (sam_customers * arpu)"
+    unit: "ratio"
+  - id: rnpv_range_p10_p50_p90
+    name: "风险调整净现值区间 (rNPV P10/P50/P90)"
+    formula: "MonteCarlo(stage_p_success * cashflows, discount_rate)"
+    unit: "currency_locked"
+    note: "Track B 严禁只报无概率区间的单点确定性 NPV"
+  - id: expected_commercial_value_ecv
+    name: "期望商业价值 (ECV)"
+    formula: "((PV_commercial * P_commercial_success - C_launch) * P_tech_success) - C_rd"
+    unit: "currency_locked"
+  - id: minimal_experiment_cost_ratio
+    name: "最小证伪实验成本占比"
+    formula: "minimal_experiment_budget / requested_follow_on_investment"
+    unit: "ratio"
+    target_band: "0.05_to_0.10"
+
+reference_version_lock_template:
+  reference_class_database_snapshot: "REQUIRED_AT_S1B"
+  ipc_cpc_wipo_schmoch_version: "WIPO_SCHMOCH_2025"
+  portfolio_budget_allocation_target: "70_20_10"
+  hurdle_discount_rate: 0.15
+  stage_gate_charter_date: "YYYY-MM-DD"
+
+solver_tiers:
+  L0_stdlib:
+    - "discovery_driven_reverse_pl"
+    - "reference_class_base_rate_comparator"
+    - "s_curve_patent_or_adoption_fit"
+    - "rnpv_ecv_deterministic_and_range"
+  L1_standard:
+    - "monte_carlo_rnpv_distribution"
+  L2_external:
+    - "patentsview_and_lens_api_landscape"
+    - "portfolio_pareto_frontier_optimizer"
+
+tri_trigger_thresholds:
+  T1_uncertainty:
+    unverified_load_bearing_assumptions_top_k: 5
+  T2_materiality_accountability:
+    portfolio_70_20_10_risk_budget_signoff: true
+    executive_waiver_written_accountability: true
+    ignore_ai_confidence: true
+  T3_kill_anti_bias:
+    preset_kill_criteria_mandatory_before_funding: true
+    sunk_cost_escalation_trigger: true
+    non_adversarial_anti_sycophancy_four_step_enabled: true
+
+deliverables:
+  - "假设-知识台账 (assumption_ledger) 与承重假设排序"
+  - "Discovery-Driven 逆向利润表与外部参考类基率镜像卡"
+  - "最小证伪实验方案（5%-10% 预算）与预设 Kill Criteria"
+  - "Stage-Gate Kill / Pivot / Persevere 书面决议单（含豁免问责栏）"

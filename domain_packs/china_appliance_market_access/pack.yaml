@@ -1,0 +1,172 @@
+pack_id: china_appliance_market_access
+display_name: "中国家电国内市场准入"
+version: "1.2.0"
+default_track: A
+default_tier: T3
+fast_track_eligible: false
+description: "严格聚焦中国大陆国内家电市场准入的三层评估域包（强制法规与国标切换 -> 2026国补与省白名单 -> 渠道/下沉/精装/送装履约），执行二元硬规则一票否决先于连续经济性优化。"
+
+access_layers:
+  layer_1_mandatory_regulations: "CCC 强制认证、生效版强制 GB 能效/水效/安全/EMC、无线射频 SRRC 型号核准 (CMIIT ID)、个保法与数据安全合规"
+  layer_2_policy_and_subsidy: "2026 国家以旧换新国补（6 类核心大家电 + 仅限 1 级能效/水效 + 15%/上限 1500 元）、省商务厅白名单与三一致核销、B2G 节能政采清单"
+  layer_3_channel_and_fulfillment: "京东/天猫/抖音/拼多多准入保证金与体验分熔断线、下沉专卖店与精装工程集采、地级市 100% 与重点县城 >=85% 送装一体覆盖"
+
+reference_version_lock_template:
+  evaluation_date: "2026-07-01"
+  mandatory_standards:
+    refrigerator_energy:
+      code: "GB 12021.2-2025"
+      replaces: "GB 12021.2-2015"
+      effective_date: "2026-06-01"
+      old_cert_revoke_date: "2026-09-01"
+      tier1_500l_daily_kwh_limit: 0.55
+      old_tier1_500l_daily_kwh_limit: 0.92
+      note: "500L 对开门 1 级日耗电由约 0.92 度骤降至 0.55 度，原旧一级大批降级或淘汰"
+    gas_stove_energy:
+      code: "GB 30720-2025"
+      replaces: "GB 30720-2014"
+      effective_date: "2026-03-01"
+      tier1_thermal_efficiency_min: 0.70
+      old_tier1_thermal_efficiency_min: 0.63
+      note: "家用燃气灶 1 级能效热效率门槛由 63% 升至 70%，新增爆炒炖煮动态测试"
+    appliance_emc:
+      code: "GB 4343.1-2024"
+      replaces: "GB 4343.1-2018"
+      effective_date: "2026-06-01"
+      old_cert_revoke_date: "2026-09-01"
+      note: "等同采用 CISPR 14-1:2020，收紧直流与智能家电射频骚扰发射"
+    general_safety:
+      code: "GB 4706.1-2024"
+      replaces: "GB 4706.1-2005"
+      effective_date: "2026-08-01"
+      old_cert_revoke_date: "2027-07-31"
+      note: "扩展电池供电小家电、远程控制与软件安全评估"
+    washing_machine_energy:
+      code: "GB 12021.4-2026"
+      replaces: "GB 12021.4-2013"
+      publish_date: "2026-03-31"
+      effective_date: "2027-04-01"
+      note: "用水指标提升约 40%、用电提升约 30%，首次独立考核洗干一体机能效并限最长运行时间"
+    air_conditioner_energy:
+      code: "GB 21455-2019"
+      effective_date: "2020-07-01"
+      note: "空调定变频合并能效现行标准"
+    water_purifier_efficiency:
+      code: "GB 34914-2021"
+      effective_date: "2022-07-01"
+      note: "反渗透与纳滤净水机水效标识现行标准"
+    gas_water_heater_energy:
+      code: "GB 20665-2015"
+      effective_date: "2016-06-01"
+      note: "燃气热水器与壁挂炉热效率现行标准"
+  national_subsidy_2026:
+    policy_version: "NDRC_MOF_2026_TRADE_IN"
+    effective_year: 2026
+    eligible_categories:
+      - "refrigerator"
+      - "washing_machine"
+      - "tv"
+      - "air_conditioner"
+      - "computer"
+      - "water_heater"
+    eligible_energy_tiers:
+      - 1
+    subsidy_rate: 0.15
+    subsidy_cap_cny: 1500
+    provincial_whitelist_three_consistencies:
+      - "applicant_equals_payer"
+      - "payer_equals_consignee_and_invoice_title"
+      - "single_invoice_per_sn_item"
+    no_price_hike_before_subsidy_pledge_required: true
+  service_fulfillment_baseline:
+    prefecture_city_coverage_min_pct: 100.0
+    key_county_coverage_min_pct: 85.0
+    platform_30d_dispute_rate_max: 0.008
+
+certified_metrics:
+  - id: pre_subsidy_transaction_price_cny
+    name: "国补前成交价"
+    formula: "list_price_cny - promo_discount_cny - platform_coupon_cny"
+    unit: "CNY"
+    priority: "certified_overrides_llm"
+  - id: consumer_effective_paid_price_cny
+    name: "消费者实付价"
+    formula: "pre_subsidy_transaction_price_cny - MIN(subsidy_cap_cny, pre_subsidy_transaction_price_cny * subsidy_rate)"
+    unit: "CNY"
+    priority: "certified_overrides_llm"
+  - id: unit_contribution_margin_cny
+    name: "单台贡献毛利"
+    formula: "P_pre_subsidy * (1 - r_platform - r_rebate - r_return_loss) - C_bom - C_delivery_install - C_subsidy_financing"
+    unit: "CNY"
+    priority: "certified_overrides_llm"
+  - id: breakeven_units
+    name: "盈亏平衡销量"
+    formula: "total_upfront_capex_cny / unit_contribution_margin_cny"
+    unit: "units"
+  - id: first_year_roi_pct
+    name: "首年投资回报率 (ROI)"
+    formula: "(year1_contribution_cny - total_upfront_capex_cny) / total_upfront_capex_cny * 100"
+    unit: "percent"
+  - id: payback_months
+    name: "静态回收期"
+    formula: "total_upfront_capex_cny / (year1_contribution_cny / 12)"
+    unit: "months"
+  - id: price_band_cr4
+    name: "去马甲后价格带 CR4"
+    formula: "SUM(top4_canonical_brand_sales) / total_price_band_sales"
+    unit: "ratio"
+  - id: price_band_hhi
+    name: "去马甲后价格带 HHI"
+    formula: "SUM(brand_share_pct ^ 2)"
+    unit: "index"
+  - id: key_county_service_coverage_pct
+    name: "重点县城送装一体覆盖率"
+    formula: "covered_key_counties / total_target_key_counties * 100"
+    unit: "percent"
+
+solvers:
+  hard_rule_evaluator:
+    path: "solvers/hard_rule_evaluator.py"
+    tier: "L0_stdlib"
+    role: "二元法定/国标/SRRC/2026国补/县域覆盖硬规则前置裁决"
+  unit_access_economics:
+    path: "solvers/unit_access_economics.py"
+    tier: "L0_stdlib"
+    role: "消费硬规则前置CAPEX与国补资格，计算单台贡献毛利、盈亏平衡、首年ROI与三情景对比"
+
+solver_tiers:
+  L0_stdlib:
+    - "hard_rule_evaluator.py"
+    - "unit_access_economics.py"
+    - "canonical_model_dedup_and_price_bridge"
+    - "price_band_cr4_hhi_and_tam_sam_som"
+  L1_standard:
+    - "duckdb_retail_and_cel_join"
+    - "splink_rapidfuzz_clone_sku_dedup"
+    - "monte_carlo_npv_percentiles"
+  L2_external:
+    - "ortools_channel_allocation_schedule"
+    - "county_gis_service_radius"
+    - "docling_mineru_policy_pdf_parser"
+
+tri_trigger_thresholds:
+  T1_uncertainty:
+    top_clone_sku_merges_review: 10
+    avc_vs_gfk_gap_review_pct: 15.0
+    abnormal_low_paid_price_review: true
+  T2_materiality_accountability:
+    ccc_srrc_gb_red_card_halt: true
+    no_price_hike_pledge_and_financing_signoff: true
+    cross_channel_floor_price_and_b2b_credit_halt: true
+    ignore_ai_confidence: true
+  T3_kill_anti_bias:
+    min_first_year_roi_pct: 0.0
+    max_payback_months: 18.0
+    county_coverage_floor_pct: 85.0
+    peak_season_window_miss_halt: true
+
+deliverables:
+  - "三层准入合规缺口与硬前置排期表"
+  - "去马甲价格带竞争矩阵与分省渠道 SOM 漏斗"
+  - "单品准入全周期经济模型与国补三情景压力测试"
+  - "上市准入 Go / Conditional-Go / No-Go 决议单"

@@ -1,0 +1,36 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Adapter export & build artifacts
+dist/
+dist_hosts/
+build/
+
+# SQLite transient journals / sidecars
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Temporary study workspaces & relay snapshots
+ws/
+workspaces/
+tmp_ws/
+relay_snapshot*.zip
+*.tmp

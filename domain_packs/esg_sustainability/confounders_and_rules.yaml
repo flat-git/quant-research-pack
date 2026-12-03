@@ -1,0 +1,74 @@
+pack_id: esg_sustainability
+version: "1.2.0"
+
+mandatory_confounders:
+  - id: consolidation_boundary_drift
+    name: "并表边界漂移（运营控制权 vs 股权比例）"
+    risk: "企业从股权比例切为运营控制权，或新并表高耗能工厂，导致排放总量剧烈跳变而掩盖真实减排成效"
+    detection_signal: "报告边界描述变更或子公司覆盖率变动"
+    treatment: "锁定 consolidation_boundary，要求基准年同步重述 (Base-Year Restatement)"
+  - id: spend_based_vs_activity_based_mixing
+    name: "支出法 (Spend-Based) 与活动水平法 (Activity-Based) 混算"
+    risk: "通胀/价格波动会导致支出法碳排虚增，与基于实物电耗/物料的活动法混加会摧毁可比性"
+    detection_signal: "同一 Scope 3 类别在跨年或跨企间混合使用金额因子与实物因子"
+    treatment: "在数据质量分级 (PCAF/GHG DQ) 中显式拆分核算方法，严禁直接合并求趋势"
+  - id: scope3_expansion_jump_confounder
+    name: "Scope 3 核算扩围导致的 3x 以上假性暴增"
+    risk: "新增统计类别（如补报 Cat.11 售出产品使用阶段能耗）会使 Scope 3 同比跃变数倍乃至 39x，直接算 CAGR 属于致命分析事故"
+    detection_signal: "同一指标相邻两期比值 > 3.0 或 < 0.33"
+    treatment: "触发 cross_period_jump_guard 机械阻断 CAGR，强制拆出可比子集并执行基准年重述"
+  - id: implied_denominator_mismatch_confounder
+    name: "同页总量与强度隐含分母错位"
+    risk: "AI 99% 忠实摘录了报告中的排放总量 A 与碳强度 I，但反推隐含分母 D_hat = A / I 与财报主营收/产量分母偏差 > 5%（因口径不一致、汇率错配或剔除分部）"
+    detection_signal: "abs((A / I - D_reported) / D_reported) > 0.05"
+    treatment: "触发 implied_denominator_reconciler，无视 99% AI 置信度强制拉停 T2 并强制双口径并列"
+  - id: scope2_location_vs_market_arbitrage
+    name: "Scope 2 区域法与市场法择优挑选"
+    risk: "仅用低价非捆绑绿证压低市场法排放，隐瞒真实物理电网碳足迹"
+    detection_signal: "仅披露 market-based 数值且未同步列示 location-based"
+    treatment: "遵循 GHG Protocol Scope 2 Guidance 强制双口径 (Dual Reporting) 并列"
+  - id: carbon_unit_and_gwp_version_drift
+    name: "碳单位量纲 (kgCO2e/tCO2e/MtCO2e) 与 GWP 版本 (AR4/AR5/AR6) 混用"
+    risk: "单位错差 1000 倍或甲烷 GWP 系数版本不统一会导致汇总失真"
+    detection_signal: "不同来源表混用 t/kt/Mt 或 AR5/AR6"
+    treatment: "全部经 common.py Qty(Decimal, dim) 强制换算并锁死 IPCC_AR6_GWP100"
+
+binary_hard_rules:
+  - rule_id: cross_period_jump_guard
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    threshold_multiplier: 3.0
+    description: "核心排放或能耗指标跨期同比跃变 > 3.0x（或骤降超过 3.0x）时机械阻断 CAGR 与趋势外推，强制核查并表/Scope 3 扩围与基准年重述"
+    condition: "max(v_t / v_prev, v_prev / v_t) > 3.0"
+    action_on_fail: "state_and_gates.py 返回 exit 1，阻断 CAGR 输出并要求边界重述桥"
+  - rule_id: implied_denominator_reconciler
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    ignore_ai_confidence: true
+    tolerance_pct: 5.0
+    description: "根据披露总量 A 与披露强度 I 反推隐含分母 D_hat = A / I；若与财报主分母 D_reported 偏差 > 5%，无视 99% AI 摘录置信度强制触发 T2 中断并强制双口径并列"
+    condition: "abs((A / I - D_reported) / D_reported) > 0.05"
+    action_on_fail: "触发 TRIGGER_T2_REQUIRED 并返回 exit 1，严禁静默采信单一强度指标"
+  - rule_id: anti_greenwashing_claim_guard
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "一票否决仅依靠购买碳抵消 (Carbon Offsets / Credits) 宣称产品零碳、碳中和产品或净零排放（未达 ISO 14068-1 / SBTi 残余排放硬减排标准）"
+    condition: "claims_product_zero_carbon_or_net_zero == true AND relies_on_carbon_offsets_without_residual_abatement == true"
+    action_on_fail: "触发反漂绿一票否决（exit 1），强制将抵消信用额度与价值链实际减排分开列示并删除产品零碳宣称"
+  - rule_id: three_way_separation_no_composite_esg_score
+    verdict_on_fail: "FAIL"
+    trigger: "T3"
+    non_compensatory: true
+    description: "严禁把绝对碳排放总量、碳强度与治理成熟度揉成一个未经签发的综合 ESG 百分制总分，且严禁将 not_found 视作 0 排放"
+    condition: "composite_esg_score_computed == true OR (observation == 'not_found' AND value_treated_as_zero == true)"
+    action_on_fail: "拆除伪综合总分并恢复三元分离矩阵与 not_found 显式标注"
+  - rule_id: non_positive_denominator_intensity_guard
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "分母营收/产量 <= 0 时严禁计算碳强度"
+    condition: "denominator <= 0 AND intensity_computed == true"
+    action_on_fail: "标记 not_applicable 并仅报绝对排放量"

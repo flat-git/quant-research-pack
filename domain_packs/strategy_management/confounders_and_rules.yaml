@@ -1,0 +1,66 @@
+pack_id: strategy_management
+version: "1.2.0"
+
+mandatory_confounders:
+  - id: industry_beta_vs_firm_alpha_conflation
+    name: "行业周期 Beta 与企业自身经营 Alpha 混为一谈"
+    risk: "行业景气或政策补贴推高整体大盘时，误把宏观 Beta 当成公司战略成功，或在行业下行期误判管理层执行力"
+    detection_signal: "报告仅汇报公司绝对增速而未提供同窗口行业基准与结构拆解"
+    treatment: "强制执行 Shift-Share 拆解，将增速严格分解为行业 Beta + 品类结构效应 + 自身 Alpha"
+  - id: price_volume_mix_conflation
+    name: "量价结构混算掩盖真实增长质量"
+    risk: "均价上升可能来自高端占比提升 (Mix) 而非真实提价 (Price)；总营收增长可能靠以价换量掩盖毛利恶化"
+    detection_signal: "仅对比总营收与总销量而未按 SKU/价格带做 PVM 拆解"
+    treatment: "运行 PVM 守恒桥并校验 Price + Volume + Mix == Delta_Revenue（未解释差额必须为 0）"
+  - id: one_off_non_recurring_items
+    name: "一次性损益与非经常性项目污染经营利润"
+    risk: "资产处置收益、一次性政府补助、减值冲回会扭曲真实可持续盈利能力与 ROIC"
+    detection_signal: "非经常性损益占归母净利润比例 > 15%"
+    treatment: "同时呈现报告口径与扣非/调整后经营口径 (Adjusted EBITDA / Core NOPAT)"
+  - id: working_capital_window_dressing
+    name: "期末营运资金窗口粉饰与渠道压货"
+    risk: "年底向经销商压货推高账面营收和利润，但应收账款激增、自由现金流与净利润背离"
+    detection_signal: "营收增速显著高于经营性现金流增速或应收周转天数大幅拉长"
+    treatment: "强制将利润表与现金流量表、应收/存货周转联动核验"
+  - id: accounting_and_perimeter_drift
+    name: "会计政策变更与并表范围变动"
+    risk: "并购、剥离或准则切换使跨年财务序列不可比"
+    detection_signal: "跨年资产负债率或收入规模发生非经营性跳变"
+    treatment: "在 reference_version_lock 中锁定会计准则与并表边界，提供 Pro-forma 可比口径"
+
+binary_hard_rules:
+  - rule_id: fast_three_layer_isolation_guard
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "战略与经营模型必须严格遵守 FAST 三层隔离（Inputs / Calculations / Outputs），禁止在计算公式中写死未声明硬编码常数"
+    condition: "hardcoded_magic_number_in_calc_layer == true"
+    action_on_fail: "退回重构参数表并将全部假设显式抽离至 Inputs 层"
+  - rule_id: three_statement_identity_conservation
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "财务预测与历史底稿必须满足资产 = 负债 + 所有者权益及 PVM 桥加总守恒（容差 <= 0.01）"
+    condition: "abs(assets - (liabilities + equity)) > 0.01 OR abs(pvm_sum - delta_revenue) > 0.01"
+    action_on_fail: "阻断交付并返工核查配平项"
+  - rule_id: non_positive_denominator_ratio_ban
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "投入资本、净利润或基期收入 <= 0 时禁止输出 ROIC、FCF 转化率或同比增长率"
+    condition: "denominator <= 0 AND ratio_output_present == true"
+    action_on_fail: "改为标注 not_applicable 并展示绝对额变动"
+  - rule_id: algorithm_forbids_strategic_value_weights
+    verdict_on_fail: "FAIL"
+    trigger: "T2"
+    non_compensatory: true
+    description: "严禁 AI 或算法替人类设定企业战略目标函数权重（如规模增速 vs 利润率 vs 现金流权重），必须经 T2 人类签发"
+    condition: "strategic_objective_weights_human_signed == false AND composite_priority_ranking_claimed == true"
+    action_on_fail: "暂停并呈交多目标帕累托权衡表由决策层拍板"
+  - rule_id: low_n_m_audit_switch_guard
+    verdict_on_fail: "FAIL"
+    trigger: "T3"
+    non_compensatory: true
+    description: "年度/事业部级低样本 N_eff < 15 严禁滥用 Split-Sample 或 DoWhy 因果推断"
+    condition: "n_eff < 15 AND high_n_causal_method_used == true"
+    action_on_fail: "切换至确定性 PVM/ROIC 驱动分解与情景压力测试"

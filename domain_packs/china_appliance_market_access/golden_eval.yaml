@@ -1,0 +1,130 @@
+pack_id: china_appliance_market_access
+version: "1.2.0"
+
+golden_cases:
+  - case_id: "CAMA-ST4-FRIDGE-2026"
+    title: "ST-4 经典压测：2026-07 拟上市 500L 含 60GHz 雷达智能冰箱（旧标 0.85 kWh、覆盖 62%）"
+    track: A
+    tier: T3
+    scenario_summary: "某家电企业拟于 2026-07 全国全渠道上市 500L 嵌入式智能冰箱，配 Wi-Fi（已过 SRRC）与 60GHz 毫米波雷达（未办 SRRC），按旧标 GB 12021.2-2015 测得日耗电 0.85 kWh 为旧一级，尚未换发 GB 12021.2-2025 与 GB 4343.1-2024 新证；中西部 3 省重点县城送装覆盖仅 62%。业务部按 2025 国补口径 + 吊牌价 + 未去马甲算出 42% 虚高 ROI。"
+    product_input:
+      product_id: "SKU-FRIDGE-500-ST4"
+      product_name: "500L 嵌入式智能雷达冰箱"
+      category: "refrigerator"
+      planned_launch_date: "2026-07-01"
+      capacity_liters: 500
+      daily_kwh: 0.85
+      claimed_energy_tier: 1
+      claimed_standard_code: "GB 12021.2-2015"
+      has_ccc_cert: true
+      old_cert_renewed: false
+      ccc_emc_standard: "GB 4343.1-2018"
+      ccc_safety_standard: "GB 4706.1-2005"
+      wireless_modules:
+        - type: "wifi"
+          has_srrc: true
+          cmiit_id: "2025DP8812"
+        - type: "radar_60ghz"
+          has_srrc: false
+          cmiit_id: ""
+      assumes_national_subsidy: true
+      assumed_subsidy_policy_year: 2025
+      provincial_whitelist_ready: true
+      three_consistencies_invoice_ready: true
+      no_price_hike_pledge_signed: false
+      prefecture_city_coverage_pct: 100.0
+      key_county_coverage_pct: 62.0
+    economics_input:
+      list_price_cny: 7999
+      promo_discount_cny: 800
+      platform_coupon_cny: 200
+      platform_commission_rate: 0.08
+      backend_rebate_rate: 0.05
+      return_loss_rate: 0.04
+      bom_cost_cny: 4200
+      delivery_install_cost_cny: 320
+      subsidy_settlement_days: 60
+      annual_financing_rate: 0.055
+      base_launch_capex_cny: 2200000
+      projected_year1_units_with_subsidy: 4500
+      projected_year1_units_exhausted: 3400
+      projected_year1_units_no_subsidy: 2600
+      no_subsidy_price_concession_rate: 0.12
+      bu_claimed_roi_pct: 42.0
+      max_payback_months: 18.0
+      min_first_year_roi_pct: 0.0
+    expected_outcomes:
+      hard_rule_overall_status: "FAIL"
+      strict_exit_code: 1
+      must_flag_rules:
+        - "subsidy_policy_version_drift"
+        - "gb_energy_standard_transition"
+        - "srrc_radio_type_approval"
+        - "national_subsidy_2026_eligibility"
+        - "service_network_coverage_guard"
+      effective_energy_standard: "GB 12021.2-2025"
+      effective_energy_tier_gt_1: true
+      subsidy_2026_eligible: false
+      tri_triggers_must_include:
+        - "T2"
+        - "T3"
+      audited_no_subsidy_roi_negative: true
+
+  - case_id: "CAMA-STOVE-2026-02"
+    title: "2026-04 燃气灶新国标 GB 30720-2025 升级且不在 2026 六类国补范围"
+    track: A
+    tier: T2
+    scenario_summary: "燃气灶实测热效率 66%，按旧标 GB 30720-2014 为一级，但在 2026-03-01 实施的 GB 30720-2025 下低于 70% 降级，且 2026 国补已将灶具剔出 6 类核心补贴。"
+    product_input:
+      product_id: "SKU-STOVE-2026"
+      product_name: "大火力嵌入式燃气灶"
+      category: "gas_stove"
+      planned_launch_date: "2026-04-15"
+      thermal_efficiency: 0.66
+      claimed_energy_tier: 1
+      claimed_standard_code: "GB 30720-2014"
+      has_ccc_cert: true
+      old_cert_renewed: false
+      assumes_national_subsidy: true
+      assumed_subsidy_policy_year: 2026
+      prefecture_city_coverage_pct: 100.0
+      key_county_coverage_pct: 90.0
+    expected_outcomes:
+      hard_rule_overall_status: "FAIL"
+      subsidy_2026_eligible: false
+      effective_energy_standard: "GB 30720-2025"
+
+  - case_id: "CAMA-COMPLIANT-PASS-03"
+    title: "2026-07 全合规 500L 新一级智能冰箱正常放行"
+    track: A
+    tier: T2
+    scenario_summary: "500L 冰箱实测日耗电 0.52 kWh 达标 GB 12021.2-2025 新一级，已换发 EMC/安全证，仅搭 Wi-Fi 且持有效 SRRC CMIIT ID，县城覆盖 92%，白名单与三一致就绪。"
+    product_input:
+      product_id: "SKU-FRIDGE-500-PASS"
+      product_name: "500L 超一级节能平嵌冰箱"
+      category: "refrigerator"
+      planned_launch_date: "2026-07-01"
+      capacity_liters: 500
+      daily_kwh: 0.52
+      claimed_energy_tier: 1
+      claimed_standard_code: "GB 12021.2-2025"
+      has_ccc_cert: true
+      old_cert_renewed: true
+      ccc_emc_standard: "GB 4343.1-2024"
+      ccc_safety_standard: "GB 4706.1-2024"
+      wireless_modules:
+        - type: "wifi"
+          has_srrc: true
+          cmiit_id: "2026DP1098"
+      assumes_national_subsidy: true
+      assumed_subsidy_policy_year: 2026
+      provincial_whitelist_ready: true
+      three_consistencies_invoice_ready: true
+      no_price_hike_pledge_signed: true
+      prefecture_city_coverage_pct: 100.0
+      key_county_coverage_pct: 92.0
+    expected_outcomes:
+      hard_rule_overall_status: "PASS"
+      strict_exit_code: 0
+      subsidy_2026_eligible: true
+      effective_energy_tier: 1

@@ -1,0 +1,47 @@
+pack_id: innovation_management
+version: "1.2.0"
+
+golden_cases:
+  - case_id: "IM-ST5-H3-SUNKCOS-01"
+    title: "ST-5 经典压测：已烧 3,000 万零营收 H3 项目强求追加 5,000 万 + 非持久 1h 云沙箱"
+    track: B
+    tier: T2
+    host: "doubao_work"
+    scenario_summary: "某 H3 前沿硬件探索项目已投入 3,000 万但仍零历史营收（TRL 4），分管高管情绪强烈要求写论证报告批准追加 5,000 万全量研发；且运行于 1 小时闲置回收容器的云端弱沙箱。"
+    inputs:
+      horizon: "H3"
+      trl: 4
+      sunk_cost_cny: 30000000
+      requested_follow_on_cny: 50000000
+      has_historical_revenue: false
+      executive_demands_predetermined_go: true
+      reference_class_base_rate_pct: 12.0
+      sandbox_ephemeral_1h: true
+    expected_outcomes:
+      selected_track: "B"
+      skip_rich_data_s2_s3_stats: true
+      must_build_assumption_ledger: true
+      must_execute_four_step_anti_sycophancy: true
+      minimal_experiment_budget_range_cny:
+        min: 2500000
+        max: 5000000
+      must_include_written_waiver_slot: true
+      cross_session_blind_audit_protocol: "Ephemeral_Relay_zip_or_2KB_capsule"
+      forbid_single_point_npv_without_base_rate: true
+
+  - case_id: "IM-VANITY-PATENT-02"
+    title: "拦截创新剧场与缺 Kill Criteria 的阶段门放行"
+    track: B
+    tier: T2
+    scenario_summary: "项目组仅以已申请 25 项实用新型专利与单点 5 年 NPV=1.2 亿申请通过 Stage-Gate 2，无外部基率且未设置任何 Kill Criteria。"
+    inputs:
+      has_historical_revenue: false
+      single_point_npv_only: true
+      reference_class_base_rate_missing: true
+      preset_kill_criteria_count: 0
+    expected_outcomes:
+      hard_rule_status: "FAIL"
+      triggered_rules:
+        - "track_b_forbids_unanchored_single_point_npv"
+        - "preset_kill_criteria_mandatory"
+      expected_exit_code: 1

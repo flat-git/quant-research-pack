@@ -1,0 +1,120 @@
+pack_id: esg_sustainability
+display_name: "ESG 与可持续发展"
+version: "1.2.0"
+default_track: A
+default_tier: T3
+fast_track_eligible: false
+description: "立足 GHG Protocol (Scope 1/2/3)、ISSB IFRS S1/S2、CSRD 双重实质性与 ISSA 5000 鉴证标准构建的 ESG 定量研究域包；强制总量/强度/成熟度三元分离、>3x 扩围跃变阻断 CAGR、>5% 隐含分母错位无视高置信触发 T2，以及反漂绿一票否决硬规则。"
+
+framework_anchors:
+  - "GHG_Protocol_Corporate_And_Scope3_Standard"
+  - "ISSB_IFRS_S1_General_And_S2_Climate"
+  - "EU_CSRD_ESRS_Double_Materiality"
+  - "IAASB_ISSA_5000_Sustainability_Assurance"
+  - "IPCC_AR6_GWP100_And_Factor_Version_Lock"
+
+ontology:
+  ghg_scopes:
+    scope_1: "企业控制排放源的直接温室气体排放 (tCO2e)"
+    scope_2_location: "基于电网平均排放因子的外购电力/热力间接排放 (tCO2e)"
+    scope_2_market: "计入绿电采购/PPA/绿证契约工具的基于市场法间接排放 (tCO2e)"
+    scope_3_cat_1_to_15: "价值链上下游 15 类间接排放（必须逐类列明覆盖范围，禁止未声明直接加总）"
+  consolidation_approaches:
+    - "operational_control"
+    - "financial_control"
+    - "equity_share"
+  double_materiality_axes:
+    impact_materiality: "企业经营活动对环境与社会的内向外 (Inside-Out) 影响"
+    financial_materiality: "气候物理风险、转型政策与碳价对企业现金流的外向内 (Outside-In) 财务影响"
+  three_way_separation_pillars:
+    - "absolute_emissions_volume"
+    - "emissions_intensity"
+    - "governance_and_disclosure_maturity"
+
+certified_metrics:
+  - id: scope1_2_absolute_tco2e
+    name: "Scope 1 + 2 绝对排放总量"
+    formula: "scope1_tco2e + scope2_tco2e_method_locked"
+    unit: "tCO2e"
+    priority: "certified_overrides_llm"
+    note: "必须锁死 Scope 2 为 location_based 或 market_based，并尽量双口径并列"
+  - id: scope3_disclosed_tco2e
+    name: "已披露类别 Scope 3 排放总量"
+    formula: "SUM(scope3_cat_i for i in locked_categories)"
+    unit: "tCO2e"
+    constraint: "跨期新增核算类别或同比跃变 >3x 时严禁计算 CAGR，必须做基准年重述"
+  - id: emissions_intensity_per_revenue
+    name: "单位营收碳排放强度"
+    formula: "emissions_tco2e / revenue_aligned_currency"
+    unit: "tCO2e_per_m_cny"
+    reconciliation_rule: "implied_denominator_reconciler: abs((A/I - D_reported) / D_reported) <= 0.05"
+  - id: renewable_electricity_share_pct
+    name: "可再生电力使用占比"
+    formula: "verified_renewable_mwh / total_electricity_mwh * 100"
+    unit: "percent"
+  - id: abatement_capex_per_tco2e
+    name: "边际减碳资本成本 (MAC)"
+    formula: "abatement_capex_cny / lifecycle_abated_tco2e"
+    unit: "CNY_per_tCO2e"
+
+reference_version_lock_template:
+  gwp_version: "IPCC_AR6_GWP100"
+  grid_emission_factor_source: "MEE_CHINA_NATIONAL_GRID_2025_OR_CLIMATIQ"
+  emission_factor_year: 2025
+  consolidation_boundary: "operational_control"
+  scope2_primary_method: "market_based_with_location_parallel"
+  scope3_included_categories:
+    - "Cat1_Purchased_Goods"
+    - "Cat11_Use_of_Sold_Products"
+  assurance_standard: "ISSA_5000_Limited_Or_Reasonable"
+  baseline_year: 2023
+
+low_n_statistical_switch:
+  low_n_threshold: 15
+  when_n_lt_15:
+    mode: "M_Audit_Assurance_Ledger"
+    forbidden_methods:
+      - "Split_Sample_Validation"
+      - "DoWhy_Causal_Graph"
+      - "Composite_ESG_Score_Regression"
+    required_methods:
+      - "Cross_Period_Jump_Guard"
+      - "Implied_Denominator_Reconciler"
+      - "Boundary_Restatement_Bridge"
+      - "Three_Way_Separation_Matrix"
+
+solver_tiers:
+  L0_stdlib:
+    - "cross_period_jump_guard"
+    - "implied_denominator_reconciler"
+    - "carbon_unit_qty_converter"
+    - "m_audit_boundary_bridge"
+  L1_standard:
+    - "duckdb_multi_report_panel"
+    - "monte_carlo_carbon_price_stress"
+  L2_external:
+    - "brightway2_openlca"
+    - "climatiq_mcp_factor_lookup"
+    - "climatebert_disclosure_classifier"
+
+tri_trigger_thresholds:
+  T1_uncertainty:
+    unmapped_scope3_spend_factor_review: true
+    pareto_human_triage_max: 10
+  T2_materiality_accountability:
+    implied_denominator_divergence_halt_pct: 5.0
+    cross_period_jump_multiplier_halt: 3.0
+    double_materiality_threshold_signoff: true
+    carbon_boundary_restatement_signoff: true
+    issa_5000_assurance_scope_signoff: true
+    abatement_capex_tradeoff_signoff: true
+    ignore_ai_confidence: true
+  T3_kill_anti_bias:
+    anti_greenwashing_claim_veto: true
+    forbid_composite_esg_total_score: true
+
+deliverables:
+  - "ISSA 5000 鉴证就绪型 ESG 碳核算与边界重述底稿"
+  - "CSRD/ISSB 双重实质性矩阵（含 T2 人工签发记录）"
+  - "总量 / 强度 / 治理成熟度三元分离对标表（禁伪总分）"
+  - "碳价与减碳 CAPEX 财务冲击情景卡"
