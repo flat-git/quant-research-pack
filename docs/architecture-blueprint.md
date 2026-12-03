@@ -1,209 +1,230 @@
-# 跨领域通用人机协同定量研究范式 · 第一性原理架构白皮书（v1.2）
+# 架构设计与方法说明
 
-> **设计定位**：彻底剥离重型定制前端、常驻后端服务与厂商私有协议，从第一性原理出发，融合生产级 Agent 工程、统计与因果严谨方法论、可逆数据清理对齐体系、`grill-me` 式人机协同访谈与受控 Swarm 多智能体拓扑，构建一套**100% Python 3.9+ 标准库零外部依赖、可直接迁移至豆包工作/扣子空间、Claude Code CLI、腾讯 WorkBuddy、OpenAI Codex CLI、Manus 与 Antigravity 等通用 Agent Harness**，并聚焦 **6 大核心企业域（竞品与对标分析、企业战略与经营、企业舆情、中国家电国内市场准入、ESG、创新管理）** 的通用定量研究脚手架（采购与供应链域本期不内置，保留可插拔 `domain_packs/` 扩展口）。
+本文档说明 `quant-research-pack` 的设计背景、核心机制、目录与状态机约定、领域配置方式、多宿主适配方案，以及当前版本（v1.2）的实现边界与已知局限。
 
----
-
-## 一、第一性问题诊断：为何传统 AI 分析脚手架与“数字袋校验”会系统性失灵
-
-在进入架构设计前，我们对早期重型定制工作台架构与多组早期低样本/单表负样本对照实验进行了冷启动代码审计，识别出三类极具普遍性的结构性病灶：
-
-### 1.1 重型定制壳的维护税与“三张皮”割裂
-当团队试图用独立 Web 前端 + FastAPI 后端 + 私有 SQLite 状态库 + 数十个强约束 Pydantic 载荷模型去封装定量研究时，往往陷入两难：
-- **前端只是受限投影**：定制 UI 实质只承担“防越界状态机展示 + 审批表单 + 原件预览”，却制造了高昂的契约维护税、单文件上传体积墙与宿主绑定（锁死单一 CLI 运行时）；
-- **核心引擎与治理层割裂**：真正产出高情报密度洞察的研究任务，往往绕开定制后端，直接在通用 Agent Harness 上通过“对话 + Python 沙箱 + 文件系统契约 + 人工判断”跑通——将定制壳降维为**通用 Harness 原生的极简文件控制面 + 确定性脚本门禁 + 离线自包含 HTML**，不会损失任何研究严谨性，反而卸掉 80% 的耦合维护税。
-
-### 1.2 正向实战标杆的 5 条底层哲学与隐性人工判断点
-拆解高管社媒矩阵正向标杆案例（34 个观测主体、5,003 条跨期原始记录，全链路脱离定制 UI 跑通）提炼出“高商业情报密度研究”的 5 条核心规律：
-1. **探针先行、严禁空想**：先跑只读数据探针输出客观事实画像，绝不凭猜测定口径；
-2. **以主动淘汰证明严谨**：百行以内 Pilot 原型试跑后，主动淘汰高噪裸分词与受曝光时长污染的互动量 OLS；
-3. **混杂显性掩码而非静默删行**：构建 26/34 人核心平衡面板与 119 个脉冲活动掩码，并行展示四口径稳健性矩阵与负向噪声对照；
-4. **异常峰值原文钻取 + 指标冲突主动降级**：实查峰值剥离代言人与促销活动伪装混杂；在 Louvain 社区模块度 $Q=0.07$ 时主动否决“山头割据”故事，转为证实单核轴辐广播；
-5. **证据厚在底稿、叙事薄在正文**：方法台账与底表下沉附录，正文聚焦管理层决策问题与高信噪比复合图。
-
-同时暴露出传统脚本未制度化的 5 类隐性人工裁定：① 组织/业务层级本体划分；② 异常峰值原帖语义判读（二次去混杂）；③ 统计指标冲突时的叙事降级仲裁；④ 弱信号跨源三角印证；⑤ 受众与组织政治边界裁切（若未在 S0 冻结，极易在终稿末期被迫整节删除）。
-
-### 1.3 传统事后防幻觉方案的 4 项致命漏洞（本包已 100% 机械封堵）
-早期低样本与多表负样本对照实验的内存级红队实测，揭露了传统“数字袋事后匹配”防幻觉脚本的 4 项叠加漏洞：
-1. **组合爆炸池导致 100% 假通过**：将 12–15 张结果表的单元格、行列合计、均值、中位数及各类四舍五入变体塞进单一 `truth_pool`，轻松膨胀至 **32 万–47 万个合法数字变体**——实测在 `13–1,000` 全部整数与 `0.0%–100.0%` 全部百分比（±0.1）上命中率均达 **100.0%**，哪怕往正文瞎填任意百分比仍报告“0 幻觉”；
-2. **正文 Markdown 表格自白名单**：扫描器把报告正文里的 Markdown 表格数字先加入白名单，再拿正文去比对白名单，形成循环自证；
-3. **反引号内联代码绕过**：扫描前先剥离反引号内容，直接放行 `` `99.9%` `` 等代码样式的捏造数字；
-4. **静默放行退出码**：即便检出未匹配项仍返回 `exit code 0`，无法接入 Hooks 或 CI 物理阻断。
-
-连带暴露的另外三项实战缺陷同样在本架构中一次性根治：
-- **伪人工抽检**：分类规则脚本缺少正则负向先行断言与阴性样本 Recall 抽样，部分分类甚至无条件放行；
-- **非数字实体属性错写逃逸**：仅校验数字无法拦截“将某彩电/视听高管误写为厨电产线/某区域负责人”的张冠李戴；
-- **云端 Linux 弱沙箱崩溃**：脚本顶层强导入第三方库（如 `PIL`/`pandas`/`PyYAML`）或依赖本地桌面操作系统专属字体与 Office 路径，迁入封闭 Linux 云沙箱必崩。
+本项目定位为一套**无定制前端、仅依赖 Python 3.9+ 标准库**的定量研究工作流与人机协作脚手架，目标是让同一套研究规程、控制文件和校验脚本能够直接复制到不同的通用 Agent 运行环境（如豆包工作/扣子空间、Claude Code CLI、腾讯 WorkBuddy、OpenAI Codex CLI 等）中复用。
 
 ---
 
-## 二、外部一流标杆横向对标与云端弱沙箱物理约束
+## 1. 背景与待解决的问题
 
-### 2.1 五大外部生产级标杆精华吸收矩阵
+在实际推进 AI 辅助定量研究的过程中，我们观察到三类反复出现的工程与方法问题，这也是本仓库拆解和重构的直接动因。
 
-| 借鉴维度 | 外部一流标杆与来源 | 吸收的核心工程机制 | 严防“纸上谈兵”的诚实取舍 |
+### 1.1 定制工作台与研究流程耦合过重
+
+如果将定量研究封装为独立的 Web 前端、后端服务、专用状态数据库和大量强校验 API 模型，会带来两类问题：
+- **维护成本高、难以迁移**：前端主要承担状态展示、表单审批和原件预览，但会把工作流绑定在特定后端、文件上传大小限制以及单一 Agent 客户端上；
+- **实际工作流绕开平台**：复杂分析任务往往更依赖通用 Agent 的对话、代码执行与本地文件读写能力，导致定制应用与实际脚本逐渐分叉。
+
+因此，本项目放弃独立 Web 工作台，改为用**纯文件系统控制面 + 确定性 Python 校验脚本 + 离线 HTML 报告**承载相同的状态管理、审批记录和审计需求。
+
+### 1.2 从社媒矩阵实战案例中提炼的可复用做法
+
+在早期一项高管社媒矩阵研究（34 个观测主体、5,003 条跨期原始记录，全程未依赖定制 UI）中，真正决定分析质量的做法集中在五个方面：
+1. **先做只读数据探针，再定口径**：先用脚本统计字段分布、时间覆盖、缺失与偏度，再和业务方确认分析口径；
+2. **先做小样本试跑（Pilot），主动淘汰低信噪比方法**：例如在试跑后放弃噪声过高的裸分词共现和受曝光时长干扰的互动量回归，并把淘汰理由记录下来；
+3. **显式标记混杂项而非静默删除**：保留原始记录，通过掩码列区分平衡面板（26/34 个体）和活动脉冲（119 个集中话题），并输出多口径对照与负向样本；
+4. **对异常峰值回查原始记录，指标不支持时及时降级结论**：在复查峰值时剔除代言人与大促活动干扰；当社区划分模块度 $Q=0.07$ 偏低时，放弃“多圈层协同”假设，改回有数据支撑的中心辐射解释；
+5. **底表进附录，正文只讲结论与边界**：将过程表和方法细节放进底稿与附录，正文聚焦管理决策问题。
+
+同时，该案例也暴露出几个容易停留在口头、尚未固化为流程的人工判断环节：角色与业务层级划分、异常峰值原文核查、统计指标冲突时的结论降级、跨来源交叉核验，以及在立项初期就明确受众范围和汇报边界。
+
+### 1.3 旧版事后数字对账脚本的四类缺陷
+
+在复查早期“数字袋事后匹配”式校验脚本时，我们在对照测试中发现了四个导致校验失效的具体问题：
+1. **候选数字池膨胀引发假通过**：将十余张结果表的原始值、合计值、均值及不同舍入格式合并进单一匹配池后，候选池膨胀至 32 万–47 万个变体，测试中 `13–1,000` 区间整数与 `0.0%–100.0%` 百分比（±0.1 容差）几乎全部偶然命中，使校验失去过滤作用；
+2. **正文表格自白名单**：脚本先将报告正文里的 Markdown 表格数字加入合法池，再拿正文比对合法池，形成循环验证；
+3. **跳过反引号内联代码**：扫描前剥离反引号文本，导致写在代码样式中的错误数字（如 `` `99.9%` ``）被放过；
+4. **失败仍返回 `exit 0`**：即使发现未匹配数字，脚本退出码仍为 `0`，无法在 Hooks 或 CI 中阻断交付。
+
+此外，早期脚本还存在三类局限：分类抽检脚本用 `re.escape` 破坏了正则规则且缺少阴性样本召回率检查；纯数字核对无法发现“将某业务线高管误写成另一业务线”这类实体属性错误；脚本硬依赖第三方包或特定操作系统字体路径，迁移到受限 Linux 云沙箱时容易报错。
+
+---
+
+## 2. 外部实践参考与运行环境约束
+
+### 2.1 吸收的外部方法与工程实践
+
+本仓库没有从零发明概念，而是结合以下五个方向的成熟实践做了裁剪与整合：
+
+| 方向 | 主要参考 | 本仓库采纳的做法 | 裁剪与取舍 |
 | :--- | :--- | :--- | :--- |
-| **Agent 工程与技能标准** | `agentskills.io`、`AGENTS.md`、Anthropic *Multi-Agent Research* & *Long-Running Harnesses*、`obra/superpowers`、Databricks Genie、Hex Context Studio | ① 三层渐进披露（L1 元数据 → L2 `SKILL.md` → L3 `references/` + `scripts/`）抗 Context Rot；<br>② JSON 状态机防漂移；<br>③ Certified Metrics 优先裁决权与 `Abstain-to-Human`；<br>④ `verification-before-completion` 五步新鲜铁律（`IDENTIFY→RUN→READ→VERIFY→CLAIM`）+ 冷启动盲检 | 放弃常驻工作流服务（Temporal/LangGraph）与私有协议依赖；核心零外部服务运行 |
-| **分析工程与科学方法论** | DuckDB、`ODCS`、`Pandera`、`DVC`/`Dagster`、CIA **ACH**（& `AgentCDM`）、Simonsohn **SCA**、Nosek **Preregistration**、DoWhy、Spetzler **DQ**、**FAST**、Hebbia Matrix、**IBCS (ISO 24896:2026)** | ① 吸收 DVC/Dagster 内容哈希陈旧锁（`STALE`）；<br>② 编译期模板插值（`{{ metric.<id> }}` / `{{ ent.<id>.<attr> }}` / `{{ table.<id> }}`）从源头消灭手抄数字；<br>③ ACH 竞争假设反证矩阵；<br>④ 低 $N$ 自动关闭重型因果与多口径网格 | 云沙箱无 Pandoc/LaTeX/Node.js，L0 默认走纯 Python 编译离线内联 SVG HTML；DoWhy/Quarto 列为 L1/L2 可选增强 |
-| **数据清理与多源对齐** | `pdfplumber`/`Docling`/`MinerU`、DuckDB (`store_rejects`/`ASOF JOIN`)、OpenRefine Clustering、`Cleanlab`、`Splink`、GLEIF LEI、`Pint`、`dbt-audit-helper` | ① 单元格级 `(file, sha256, page, bbox)` 溯源 + PDF 表格算术守恒；<br>② 纯 Python 内嵌 OpenRefine Fingerprint 聚类；<br>③ 四层可逆目录 + 防扇出/行数/实付价三守恒桥；<br>④ `ASOF JOIN` 防前视时间关联 | `Docling`/`MinerU`（10–20GB 权重 + 16–32GB RAM/GPU）严禁混入 1GB 云沙箱主干，隔离为 L2 外部增强；L0 用 `sqlite3`/`bisect`/`Decimal` 提供 100% 等价保底 |
-| **顶尖人-AI 交互协议** | `mattpocock/skills` (**`grill-me`**)、`github/spec-kit` (`/speckit.clarify`)、Pre-Mortem Skills、Horvitz Mixed-Initiative、Buçinca **Cognitive Forcing Functions (CFF)** | ① `grill-me` 决策树 Frontier 推进 + 先查证后发问 + 推荐答案；<br>② `/speckit.clarify` 题数硬上限 + 6 维歧义表 + 每答即时落盘；<br>③ 低风险一键默认 vs 高风险 Buçinca `Update` CFF（禁一键同意 + Steelman/Pre-Mortem） | 按档位与紧急度提供 `2-Gate Fast-Track`，防止 6 节点变成冗长官僚问卷，始终保持 `信息价值 > 打扰成本` |
-| **Swarm / Blackboard 拓扑** | Blackboard（`arXiv:2507.01701` / `2510.01285`）、Google **AI Co-Scientist**、Claude Code Agent Teams、Codex Subagents、WorkBuddy Agent Teams、Microsoft **Magentic-One**、UC Berkeley **MAST**、Google/MIT **Scaling Law**（`arXiv:2512.08296`） | ① 上下文隔离（打破 Maker/Checker 同源盲检）+ 人类注意力单点聚合（$O(K) \to O(1)$）；<br>② 单写者目录锁 + `#seq` 指针引用防覆写与上下文膨胀 | 严守实证反例：无中心化误差放大 **17.2×**、强串行任务倒退 **39%–70%**、同源圆桌迎合坍塌 **>80%**、多 Agent Token 达 **~15×**——采用三档动态路由 + 90%/10% 适配 + `Ephemeral Relay` |
+| **Agent 技能与长程任务** | `agentskills.io`、`AGENTS.md`、Anthropic *Multi-Agent Research* / *Long-Running Harnesses*、`obra/superpowers`、Databricks Genie、Hex | ① 三层渐进加载（元数据 → `SKILL.md` → `references/`）；<br>② 用结构化 JSON 管理状态与检查项；<br>③ 认证指标口径优先于模型临时推断；<br>④ 交付前重跑验证命令并核对原始退出码 | 不引入 Temporal/LangGraph 等常驻编排服务，保持纯本地文件驱动 |
+| **分析工程与统计方法** | DuckDB、`ODCS`、`Pandera`、`DVC`/`Dagster`、CIA **ACH**、Simonsohn **SCA**、Nosek **Preregistration**、DoWhy、Spetzler **DQ**、**FAST**、Hebbia Matrix、**IBCS (ISO 24896)** | ① 借鉴内容哈希判断下游产物是否陈旧（`STALE`）；<br>② 模板编译期绑定指标与实体属性（`{{ metric.<id> }}`），替代纯事后数字袋匹配；<br>③ 引入竞争性假设对照表；<br>④ 按有效样本量限制统计方法，避免低样本套用重型因果推断 | 多数云沙箱无 Pandoc/LaTeX/Node.js，默认用纯 Python 编译离线 HTML 与内联 SVG；Quarto/DoWhy 作为可选外部扩展 |
+| **数据清理与多源对齐** | `pdfplumber`、`Docling`/`MinerU`、DuckDB (`store_rejects`/`ASOF JOIN`)、OpenRefine Clustering、`Cleanlab`、`Splink`、GLEIF LEI、`Pint`、`dbt-audit-helper` | ① 保留 `(file, sha256, page, bbox)` 溯源与表格算术核对；<br>② 在 `common.py` 中用标准库实现 OpenRefine Fingerprint 聚类与 `bisect` 时间点挂接；<br>③ 引入不可变原始层与防扇出/行数/金额守恒检查 | `Docling`/`MinerU` 等大模型解析工具对内存、磁盘和 GPU 要求高，不纳入 L0 默认主干，仅作为外部可选工具（L2） |
+| **人-AI 交互模式** | `mattpocock/skills`（`grill-me`）、`github/spec-kit`（`/speckit.clarify`）、Pre-Mortem 实践、Horvitz Mixed-Initiative、Buçinca CFF | ① 先查数据再发问，按依赖逐题推进并附推荐默认项；<br>② 限定提问上限，答完即回写规格文件；<br>③ 低风险给默认选项，高风险节点要求显式确认并呈现反证 | 针对紧急或简单任务提供 `2-Gate Fast-Track`，避免过多交互轮次打断节奏 |
+| **多 Agent 协作与成本边界** | Blackboard 架构、Google AI Co-Scientist、Claude Code Agent Teams、Codex Subagents、WorkBuddy Agent Teams、Magentic-One、UC Berkeley MAST、Google/MIT Scaling 研究 | ① 用独立子上下文做冷启动复核，减少生成与审核的同源偏差；<br>② 明确单写者目录分工，避免并发覆写；<br>③ 用文件与指针减少跨上下文抄送 | 多 Agent 会显著放大 Token 成本，在强串行任务上可能带来负收益，且无约束辩论易出现从众偏差，因此按任务复杂度分三档启用 |
 
-### 2.2 云端弱沙箱四重物理上限审计
-面向豆包工作/扣子空间等通用云办公 Agent 沙箱的真实配额红线：
-- **单文件体积上限 20MB（部署态 16MB）** → 大文件走 `Chunked Ingest` 分片上传并在 `state.json` 登记 `part_sha256[] + merged_sha256`；
-- **单项目物理文件上限 20 个** → 启用 **Compact Mode** 将全部中间表收拢为单文件 `workspace.sqlite`（禁用 WAL/SHM 边车），框架自产 ≤8 文件，叠加用户原件总计 ≤14 < 20；
-- **基础沙箱磁盘 1GB、无 GPU、限制 `pip install`** → L0 全部 10 个核心脚本、领域求解器与 Hook 严格 **100% Python 3.9+ 标准库零第三方依赖**；
-- **1 小时闲置容器回收与跨会话磁盘隔离** → 提供 [pack_relay.py](../scripts/pack_relay.py) 一键打包 `relay_snapshot.zip` 或 `≤2KB` 纯文本状态胶囊实现跨会话冷启动盲检。
+### 2.2 目标运行环境的典型约束
+
+设计时重点兼容两类差异较大的环境：一类是本地工程环境（如 Claude Code CLI、Codex CLI、WorkBuddy），另一类是受限云端办公沙箱（如豆包工作/扣子空间）。针对云沙箱常见限制，做了四项适配：
+- **单文件体积限制（常见 16–20MB）**：支持分片上传（`Chunked Ingest`），在 `state.json` 中记录分片哈希与合并哈希；
+- **单项目文件数量限制（如 ≤20 个文件）**：提供 **Compact Mode**，将中间表与映射表合并进单个 `workspace.sqlite`（使用 `journal_mode=DELETE` 避免 `-wal/-shm` 附属文件），框架自身产出控制在 ≤8 个文件；
+- **依赖与硬件限制（无 GPU、不便 `pip install`、无外网）**：L0 层核心脚本、领域求解器与 Hook 均只使用 Python 3.9+ 标准库；
+- **会话回收与目录不持久（如闲置 1 小时回收）**：提供 [pack_relay.py](../scripts/pack_relay.py)，可将关键状态和产物打包为 `relay_snapshot.zip` 或 `≤2KB` 文本胶囊，便于在新会话中继续执行或独立复核。
 
 ---
 
-## 三、五条第一性原理公理与极简双模控制面
+## 3. 设计原则与文件系统约定
 
-### 3.1 五条第一性原理公理（First-Principles Axioms）
+### 3.1 五项核心设计原则
 
-**企业定量研究的本质**：在**有限人类注意力**与**有限算力/时间预算**双重约束下，将肮脏、异构、口径冲突的经验现实，转化为**可证伪、可审计、面向具体行动的决策级信念更新（Decision-Grade Belief Update）**。
+1. **计算、语义与决策职责分离**：数值计算、集合关联、守恒核对、硬规则判定交给确定性代码；语义整理、问题澄清、假设列举和文稿起草交给 LLM；业务目标、错判代价、价值权衡和最终签发由人负责。
+2. **控制打扰成本，防范顺从与敷衍确认**：脚本能从数据中直接查明的事实不问人；提问给推荐选项以降低阅读负担；但在关键口径、合规红线和承重假设处保留显式确认，拦截空泛的“继续/好的”式放行。
+3. **保留原始数据，关键变换可回溯、可对账**：`00_raw/` 只读不改；映射和人工覆盖写进外置文件；数据对齐须通过防扇出、行数和金额三项守恒核对；区分“确认为 0”与“缺失未披露”（`not_found != 0`）；报告数字和实体属性尽量由底表编译生成。
+4. **区分历史数据充分与缺乏历史数据两类任务**：数据充分的分析走 **Track A**（探针、清洗、试跑、统计与核验，低样本时自动降级为口径桥与敏感性对照）；缺乏历史数据的新品或前沿立项走 **Track B**（围绕假设台账、逆向盈亏测算、外部参考基率和最小验证实验展开）。
+5. **以最小公共原语做核心，宿主特有能力放适配层**：核心层仅依赖本地文件系统、Python 标准库与多轮对话；Hooks 拦截、多 Agent 并发、交互控件和外部重型工具全部收口到可选适配层。
 
-| 公理 | 核心陈述 | 不可妥协的工程红线 |
-| :--- | :--- | :--- |
-| **A1 · 三引擎物理分工公理** | **确定性代码**独占算术、集合关联、守恒校验、硬规则判定与求解；**LLM** 独占语义解析、苏格拉底访谈、假说生成、反证质询与叙事综合；**人类**独占目标函数（错判不对称代价）、价值权衡、表外隐性上下文与最终问责权。 | ① 禁 LLM 心算或手抄数字；<br>② 禁算法代定战略权重（规模 vs 利润、短期毛利 vs 减碳）；<br>③ 禁将二元法定硬红线（CCC/SRRC/新国标/反漂绿）混入连续加权总分。 |
-| **A2 · 人类注意力稀缺与反顺从公理** | 人类深度注意力是系统最稀缺资源（仅在 `信息价值 > 打扰成本` 或触及不可逆红线时发问）；但 RLHF 致 LLM 天生迎合，单向长报告则诱发橡皮图章。 | ① 探针绝对前置（可代码自证之事严禁问人）；<br>② 低风险用 `grill-me` 推荐默认一键过，高风险强制 CFF 建设性摩擦（禁一键同意、先 Steelman 再反证）；<br>③ 危机/轻量任务支持 `2-Gate Fast-Track`。 |
-| **A3 · 可逆性、守恒律与最弱木桶公理** | 原地破坏性修改摧毁审计链；无守恒约束的对齐必致静默丢行或双倍计数；缺失当零、伪综合总分与数字袋匹配是“工业级伪精密”总根源。 | ① `00_raw/` 只读不可变，主观裁定与客观变换分离；<br>② 对齐必过防扇出 + 行数 + 总量/实付价三守恒桥；<br>③ 强制四元缺失（`not_found != 0`）、三元分离、最弱证据封顶与编译期数字+实体双绑定。 |
-| **A4 · 双轨现实公理** | 企业命题横跨**富数据历史可观测态（Data-Rich）**与**极贫数据未来创造态（Assumption-Rich）**，单轨统计范式必然在创新管理或低 $N$ 对标中失灵。 | 原生并立 **Track A（富数据统计轨，含低 $N$ `M-Audit` 自动切换）** 与 **Track B（贫数据假设-知识台账旁路）**，允许单项目 `hybrid` 混用。 |
-| **A5 · 最小公分母宿主可移植公理** | 绑定定制前端、常驻数据库、GPU 权重或私有协议的范式必死于维护税；生命力取决于最小公约数原语上的零依赖存活率。 | Core Kernel（L0）仅依赖**文件系统 + Python 3.9+ 标准库 + 多轮对话**；按宿主配额自动切 Standard / Compact Mode（≤14/20 文件）；Hooks 与各平台 Swarm 全收口为 10% 薄适配层。 |
+### 3.2 控制面与双模存储布局
 
-### 3.2 奥卡姆剃刀控制面（3 核心文件 + 1 按需黑板）与双模存储
+为避免状态文件过多、彼此漂移，工作区控制面收束为 **3 个常驻文件 + 1 个按需通信文件**，并按宿主限制自动切换 Standard / Compact 两种模式：
 
-| 逻辑层 | Standard Mode（Claude Code / Codex / WorkBuddy / Antigravity） | Compact Mode（≤20 文件弱云沙箱：豆包工作 / 扣子空间） | Compact 物理文件数 | 唯一写者 |
+| 层级 | Standard Mode（本地 CLI / 桌面端） | Compact Mode（受限云沙箱） | Compact 文件数 | 默认写者 |
 | :--- | :--- | :--- | :---: | :--- |
-| **控制面** | `_control/study_spec.yaml`（业务/口径/边界/版本锁单一源）<br>`_control/state.json`（状态机/哈希陈旧锁/门禁回执/`audit_mode`）<br>`_control/abandoned_and_decisions.md`（追加式淘汰/红队/签发日志）<br>`[按需] _control/board.jsonl`（T2/T3 黑板） | 仅 3 文件（`raw_manifest` 折叠入 `state.json`；T1 不建 `board.jsonl`） | **3** | Coordinator / 核心脚本 |
-| **原始输入与分片** | `00_raw/<files>` + `raw_manifest.json` + `[按需] quarantine_rejects.csv` | `00_raw/<part_01..k>`（Chunked Ingest：>16MB 分片上传，`state.json` 记分片与合并哈希） | **1–4** *(用户自带)* | 只读不可变 |
-| **解析 / 映射 / 对齐 / 底表** | `01_staged/` + `02_mappings/` + `03_aligned/` + `04_analysis/tables/` | **单文件收拢至 `workspace.sqlite`**（纯 stdlib `sqlite3`，零 WAL/SHM 边车，表结构 1:1 同构） | **1** | Data-Hygiene / Modeler |
-| **事实库与盲检回执** | `04_analysis/factsheet.json` + `04_analysis/audit_report.json` | `04_analysis/factsheet.json` + `04_analysis/audit_report.json` | **2** | Modeler / 只读 Verifier |
-| **数字绑定型交付** | `05_delivery/figures/*.png` + `report.tpl.md` + `report.md/.html` | 内存流式编译单文件离线 `report.html`（图表全部内联 SVG，零散落 PNG）+ `[可选] report.md` | **1–2** | Executive Writer |
-| **物理文件总计** | 随项目规模展开 | **框架自产 ≤8（硬上限 ≤10）；含用户分片原件总计 ≤14 < 20 红线** | **≤14 / 20** | — |
+| **控制面** | `_control/study_spec.yaml`（目标、口径、版本锁）<br>`_control/state.json`（阶段状态、哈希锁、门禁结果、`audit_mode`）<br>`_control/abandoned_and_decisions.md`（淘汰记录、决策与签发日志）<br>`[按需] _control/board.jsonl`（多 Agent 通信记录） | 仅 3 文件（原始文件清单并入 `state.json`；单 Agent 任务不建 `board.jsonl`） | 3 | Coordinator / 脚本 |
+| **原始数据** | `00_raw/<files>` + `raw_manifest.json` + `[按需] quarantine_rejects.csv` | `00_raw/<part_01..k>`（支持分片登记） | 1–4 *(输入)* | 只读 |
+| **中间表与映射** | `01_staged/` + `02_mappings/` + `03_aligned/` + `04_analysis/tables/` | 合并为单文件 `workspace.sqlite`（表名与 Standard 层级一一对应） | 1 | Data-Hygiene / Modeler |
+| **事实与校验结果** | `04_analysis/factsheet.json` + `04_analysis/audit_report.json` | `04_analysis/factsheet.json` + `04_analysis/audit_report.json` | 2 | Modeler / Verifier |
+| **交付产物** | `05_delivery/figures/` + `report.tpl.md` + `report.md` + `report.html` | 单文件离线 `report.html`（内联 SVG）+ `[可选] report.md` | 1–2 | Executive Writer |
+| **合计** | 随任务规模展开 | 框架产出 ≤8 个文件；叠加常见输入总计 ≤14（低于 20 上限） | ≤14 | — |
 
 ---
 
-## 四、端到端双轨研究状态机（S0–S5：清洗守恒 + 声明式门禁 + 反幻觉双绑定）
+## 4. 工作流阶段与确定性校验机制
 
 ```mermaid
 flowchart LR
-    S0["S0 决策立项 Decision-Grill (定轨/定档/Fast-Track)"]
-    S0 -->|"Track A: Data-Rich"| S1A["S1-A 只读探针 + 外部版本锁 + Scope Grill"]
-    S1A --> S2["S2 可逆清洗对齐 (三守恒桥 + Pareto分诊)"]
-    S2 --> S3A["S3-A 前置Pilot淘汰 + 规格冻结 (按N_eff定档)"]
-    S3A -->|"N_eff >= 30"| S4AF["S4-A Full: 硬规则 -> 零模型/四口径/反驳/ACH"]
-    S3A -->|"N_eff < 15 低N"| S4AL["S4-A Low-N: 硬规则 -> M-Audit口径桥 + 双口径敏感性"]
-    S0 -->|"Track B: Assumption-Rich 旁路"| S1B["S1-B BP假设抽取 + 外部参考类基率 + 版本锁"]
-    S1B --> S3B["S3-B 冻结 assumption_ledger + 预设 Kill Criteria"]
-    S3B --> S4B["S4-B Discovery-Driven逆向利润表 + 基率对比 + 最小实验"]
-    S4AF --> S5["S5 模板编译 + 冷启动盲检(verify_v2) + Pre-mortem签发"]
+    S0["S0 立项与范围澄清 Decision-Grill"]
+    S0 -->|"Track A: 有历史数据"| S1A["S1-A 只读探针 + 外部版本锁 + 口径澄清"]
+    S1A --> S2["S2 可逆清洗与多源对齐 (守恒校验 + 异常抽审)"]
+    S2 --> S3A["S3-A Pilot 试跑淘汰 + 规格冻结"]
+    S3A -->|"N_eff >= 30"| S4AF["S4-A 常规统计分析 (硬规则 -> 多口径/基线/反证)"]
+    S3A -->|"N_eff < 15"| S4AL["S4-A 低样本模式 (硬规则 -> 口径桥 + 敏感性表)"]
+    S0 -->|"Track B: 无历史数据"| S1B["S1-B 抽取假设 + 外部参考基率 + 版本锁"]
+    S1B --> S3B["S3-B 冻结假设台账与止损条件"]
+    S3B --> S4B["S4-B 逆向测算 + 基率对照 + 最小验证实验"]
+    S4AF --> S5["S5 模板编译 + 独立校验 + 复核签发"]
     S4AL --> S5
     S4B --> S5
     S2 -.->|"守恒失败 exit 1"| S2
-    S5 -.->|"盲检退回"| S4AF
-    S5 -.->|"盲检退回"| S4B
+    S5 -.->|"校验未过退回"| S4AF
+    S5 -.->|"校验未过退回"| S4B
 ```
 
-详细操作规程参见 [quant-core/SKILL.md](../skills/quant-core/SKILL.md)、[state_machine_and_gates.md](../skills/quant-core/references/state_machine_and_gates.md) 与 [reversible_alignment.md](../skills/quant-core/references/reversible_alignment.md)。四大关键深水区设计如下：
+完整步骤规程见 [quant-core/SKILL.md](../skills/quant-core/SKILL.md)、[state_machine_and_gates.md](../skills/quant-core/references/state_machine_and_gates.md) 与 [reversible_alignment.md](../skills/quant-core/references/reversible_alignment.md)。四个核心工程机制如下：
 
-### 4.1 S1 外部标准版本锁与范围内自由补采
-- `_control/study_spec.yaml` 同时锁定输入文件哈希与外部强制标准生效/换证截止日、政策补贴窗口、排放因子年份、会计准则及对标组快照（`reference_version_lock`）；由 [state_and_gates.py](../scripts/state_and_gates.py) 检测陈旧漂移，上游任一变动自动将下游产物标为 `STALE` 并 `exit 1`。
-- 预批 `acquisition_scope` 白名单内补采公开资料通过 `--action record_acquisition` 登记，不破坏已冻结 `spec_sha256`；越界直接 `exit 1` 要求重批。
+### 4.1 外部版本锁与范围内补采（[state_and_gates.py](../scripts/state_and_gates.py)）
+- `_control/study_spec.yaml` 除记录输入文件哈希外，还通过 `reference_version_lock` 记录外部标准、政策期次、排放因子年份、会计准则或对标组版本。上游文件或版本锁变化后，`--action check_stale` 会将下游产物及旧版 `audit_report.json` 标记为 `STALE` 并返回 `exit 1`。
+- 方案中预批准 `acquisition_scope` 后，范围内补充公开资料可通过 `--action record_acquisition` 登记，不会破坏已冻结的 `spec_sha256`；超出范围则拦截并要求重新确认。
 
-### 4.2 S2 四层可逆清洗对齐与三道数学守恒桥
-- **PDF 算术守恒与大扫描件兜底**：单元格级 `(source_file, sha256, page_no, table_id, bbox)` 溯源、括号负数自动转负号、行/列与三表恒等校验；遇无 OCR 的大扫描 PDF 触发 `Abstain-to-Human`，仅人工誊录核心三表入 `staged_manual`（标 `human_transcribed`）并跑恒等校验。
-- **实体解析漏斗**：[common.py](../scripts/common.py) 内嵌纯 Python OpenRefine Fingerprint/N-Gram 聚类 → 权威编码锚定（如**中国能效备案号 + 硬件指纹归并家电“型号马甲/一机多码”**、GLEIF LEI / 统一社会信用代码）→ 灰区按金额/销量/声量降序取 Pareto Top ≤10 交人类批裁。
-- **三道数学守恒硬门禁（[conservation_bridge.py](../scripts/conservation_bridge.py)，任一失败 `exit 1`）**：
-  1. **防扇出基数断言**：声明 `1:1` 或 `N:1`，校验关联前后无多对多静默膨胀；
-  2. **行数守恒方程**：$N_{\text{raw}} = N_{\text{aligned}} + N_{\text{quarantined}} + N_{\text{dedup}} + N_{\text{masked}} - N_{\text{splits}}$；
-  3. **总量/实付价金额守恒方程（`Decimal` 精确算术）**：$\sum V_{\text{raw}} = \sum V_{\text{aligned}} + \sum \Delta_{\text{FX/unit/deflator}} + \sum V_{\text{coupon/subsidy/rebate}} + \sum V_{\text{reversals\_masked}} + \sum V_{\text{excluded}}$（天然拆清 `吊牌价 → 平台券后价 → 国补前成交价 → 消费者实付价`）。
-- **真实双盲分层抽检（[stratified_audit_v2.py](../scripts/stratified_audit_v2.py)）**：支持完整正则与负向先行断言 `(?!...)` + 阳性/阴性 Recall 双抽样；未真实回填 `human_verdict` 时强制锁定 `audit_mode: "rule_only"`，阻断正文冒充人工语义复核。
+### 4.2 数据清洗对齐与三项守恒核对（[conservation_bridge.py](../scripts/conservation_bridge.py)、[stratified_audit_v2.py](../scripts/stratified_audit_v2.py)）
+- **编码探测与坏行隔离**：[eda_probe_v2.py](../scripts/eda_probe_v2.py) 自动识别 UTF-8 / UTF-8-SIG / GB18030，将无法解码或列数异常的行写入 `quarantine_rejects`，不中断流程也不静默丢弃。
+- **实体聚类与时间对齐**：[common.py](../scripts/common.py) 内置标准库版 OpenRefine Fingerprint / N-Gram 聚类、`Qty(Decimal, dim)` 量纲值对象与 `asof_join_bisect` 时间点挂接，用于处理同物异名（如跨渠道型号马甲）和防前视关联；低置信度候选按金额或体量排序，仅将前列样本送人工确认。
+- **三项守恒校验**（任一不平返回 `exit 1`）：
+  1. **防扇出基数核对**：显式声明 `1:1` 或 `N:1` 关联，检测跨表关联是否引入多对多重复计数；
+  2. **行数守恒**：$N_{\text{raw}} = N_{\text{aligned}} + N_{\text{quarantined}} + N_{\text{dedup}} + N_{\text{masked}} - N_{\text{splits}}$；
+  3. **金额/总量守恒（`Decimal` 算术）**：$\sum V_{\text{raw}} = \sum V_{\text{aligned}} + \sum \Delta_{\text{FX/unit/deflator}} + \sum V_{\text{coupon/subsidy/rebate}} + \sum V_{\text{reversals\_masked}} + \sum V_{\text{excluded}}$。
+- **规则抽检与 `audit_mode` 防冒充**：`stratified_audit_v2.py` 原生支持正则及负向先行断言 `(?!...)`，同时抽取命中样本（估 Precision）与未命中样本（估 Recall）。未真实填写 `human_verdict` 时，状态强制记为 `rule_only`，避免成稿误称为人工语义复核。
 
-### 4.3 S3/S4 八大声明式门禁原语与低 N 硬开关
-- **8 大声明式原语**（零硬编码表名，由 `state_and_gates.py` 驱动）：`schema_and_pk_guard`、`anti_fanout_and_conservation_bridge`、`missing_semantics_guard`、`denominator_and_coverage_guard`（内置 `cross_period_jump_guard` **同比跃变 >3× 阻断 CAGR** 与 `implied_denominator_reconciler` **总量/强度反推隐含分母偏差 >5% 无视 99% 置信度触发 `TRIGGER_T2_REQUIRED`**）、`weakest_evidence_cap`（`S–Z` 最弱木桶封顶 + `E0–E6` 经营验证阶梯 + 三元分离）、`hard_rule_before_opt_guard`、`sample_audit_and_pii_guard`、`freshness_and_staleness_guard`。
-- **低 $N$ 统计门槛开关**：$N_{\text{eff}} < 15$ 代码级禁用 `Split-Sample` / 置换检验 / `DoWhy` / 高维 SCA，切入 `M-Audit` 口径桥 + 确定性双口径敏感性并标 `non_causal_descriptive`；$15 \le N_{\text{eff}} < 30$ 允许非参/自助法但禁渐近因果；$N_{\text{eff}} \ge 30$ 解锁全量统计与反驳引擎。
+### 4.3 声明式门禁与低样本开关（[state_and_gates.py](../scripts/state_and_gates.py)）
+- `check_gates` 实现了 8 类可配置门禁：`schema_and_pk_guard`、`anti_fanout_and_conservation_bridge`、`missing_semantics_guard`、`denominator_and_coverage_guard`（含同比变动 >3× 阻断 CAGR 的 `cross_period_jump_guard`，以及总量/强度反推隐含分母偏差 >5% 触发 `TRIGGER_T2_REQUIRED` 的 `implied_denominator_reconciler`）、`weakest_evidence_cap`（依据 `S–Z` 证据等级与 `E0–E6` 经营验证阶梯限制结论上限）、`hard_rule_before_opt_guard`、`sample_audit_and_pii_guard`（常见手机号/身份证/邮箱扫描）、`freshness_and_staleness_guard`。
+- **样本量门槛**：当有效样本量 $N_{\text{eff}} < 15$ 时，门禁禁用样本切分与渐近因果方法，引导转向口径桥与确定性敏感性对照；$15 \le N_{\text{eff}} < 30$ 允许非参数与多口径对照；$N_{\text{eff}} \ge 30$ 放开常规 Track A 统计校验。
 
-### 4.4 S5 编译期数字/实体双绑定与 `verify_factsheet_v2.py` 六重封堵
-- **源头编译（[compile_report.py](../scripts/compile_report.py)）**：结合 [executive-writer/SKILL.md](../skills/executive-writer/SKILL.md) 的金字塔结论先行、“删除测试”与 IBCS (ISO 24896:2026) 视觉契约，正文模板 [report_template.tpl.md](../skills/executive-writer/references/report_template.tpl.md) 中所有指标、实体规范属性、底表与内联矢量图均以 `{{ metric.<id> }}`、`{{ ent.<id>.<attr> }}`、`{{ table.<id> }}`、`{{ chart.<id> }}` 确定性渲染，输出单文件离线 `report.html`。
-- **六重机械盲检（[verify_factsheet_v2.py](../scripts/verify_factsheet_v2.py)，任错 `exit 1`，并原生兼容 `--read-only` 只读文件系统降级）**：
-  1. 彻底废除组合爆炸数字袋与正文表格自白名单，扫描含反引号内联代码的全文实质数字；
-  2. 零残留未解析占位符 `{{ ... }}`；
-  3. 正文引用的记录 ID/备案号 100% 命中 `factsheet.json["pk_index"]`；
-  4. **实体属性冲突扫描（±20 字窗口 + 自身子串豁免 + 并列括号精确归属消歧）**，100% 拦截张冠李戴且不误杀真实多主体对照句；
-  5. `audit_mode != "human_verified"` 时拦截“人工语义复核”等越界宣称；
-  6. 校验 `state.json` 无上游 `STALE` 依赖。
+### 4.4 模板编译与确定性校验（[compile_report.py](../scripts/compile_report.py)、[verify_factsheet_v2.py](../scripts/verify_factsheet_v2.py)）
+- **模板渲染**：结合 [executive-writer/SKILL.md](../skills/executive-writer/SKILL.md) 的写作规程与 [report_template.tpl.md](../skills/executive-writer/references/report_template.tpl.md)，正文通过 `{{ metric.<id> }}`、`{{ ent.<id>.<attr> }}`、`{{ table.<id> }}`、`{{ chart.<id> }}` 从 `factsheet.json` 编译生成 Markdown 与离线单文件 HTML（内置纯 Python SVG 图表与跨平台中文字体栈）。
+- **六项机械核查**（发现问题返回 `exit 1`，并支持 `--read-only` 或只读目录自动降级）：
+  1. 废弃组合数字池与正文表格自白名单，扫描含反引号文本在内的正文实质数字，仅匹配 `factsheet.json` 显式登记的指标值；
+  2. 检查无残留未解析的 `{{ ... }}` 占位符；
+  3. 检查正文引用的记录主键（按 `pk_patterns` 提取）存在于 `pk_index`；
+  4. 按 `entity_registry` 对正文各实体名称 ±20 字符窗口做互斥属性词扫描（排除自身属性子串，并对并列括号结构做归属消歧）；
+  5. 当 `audit_mode != "human_verified"` 时拦截“人工语义复核”类表述；
+  6. 复查 `state.json` 中是否存在未更新的 `STALE` 依赖。
 
 ---
 
-## 五、人-AI 协同协议与 Swarm 多智能体三档动态调度
+## 5. 人机交互节点与多 Agent 协作模式
 
-### 5.1 Tri-Trigger 人工门禁与 `research-interviewer`
+### 5.1 人工介入触发条件与访谈规程
+
 详见 [research-interviewer/SKILL.md](../skills/research-interviewer/SKILL.md) 与 [cff_and_anti_sycophancy.md](../skills/research-interviewer/references/cff_and_anti_sycophancy.md)：
-- **Tri-Trigger 三类联合触发**：`T1` 不确定性灰区取 Pareto Top ≤10 批裁；`T2` 法定/安全/合规/橙红危机/隐含分母偏差 >5% **无视 99% AI 置信度无条件停机等人工签发**；`T3` 触及预设 `Kill Criteria` 拉停强制书面签发 `Kill / Pivot` 或问责豁免。
-- **标准 6 节点（G0–G5）vs 危机/轻量 `2-Gate Fast-Track`**：融合 `grill-me` Frontier 决策树 + 先查证后发问 + 推荐选项 + `/speckit.clarify` 每答即时落盘；紧急或 T1 任务自动折叠为 ≤2 轮交互（保留 T2 熔断权）；高风险 G4 启用 **Buçinca `Update` CFF（禁一键同意）** 及针对强立场高管的**非对抗反顺从四步法**（Steelman 逆向必成条件 → 外部参考类基率镜像 → 5%–10% 最小证伪实验 → 问责豁免书面落盘）。
+- **三类触发器（Tri-Trigger）**：
+  - `T1`（不确定性）：清洗对齐或分类灰区样本按影响降序取前 10 条人工确认；
+  - `T2`（合规与实质性）：涉及强制法规、安全认证、价格/补贴合规、重大危机定级或隐含分母偏差超阈值时，即使模型置信度很高也暂停等待人工签发；
+  - `T3`（预设止损）：触及事先约定的淘汰或止损条件时，要求书面确认继续、调整或豁免理由。
+- **提问节奏控制**：常规研究按 G0–G5 分阶段介入（每轮给推荐默认选项，答完即写入控制文件）；简单或紧急任务通过 `2-Gate Fast-Track` 压缩至最多 2 轮确认（保留 T2 熔断）；针对强预设结论的高投入提案，采用逆向盈亏条件 + 外部参考基率 + 最小验证实验的结构化呈现方式替代直接争辩。
 
-### 5.2 Swarm 三档动态路由与 90%/10% 跨宿主移植层
-详见 [swarm_and_relay.md](../skills/quant-core/references/swarm_and_relay.md) 与 6 张标准角色卡（[01_coordinator.md](../roles/01_coordinator.md) 至 [06_readonly_verifier.md](../roles/06_readonly_verifier.md)）：
-- **Tier 1（单 Agent 线性流，1×–4×）**：单表/强串行/危机突发，绝不强开 Swarm；
-- **Tier 2（Hub-and-Spoke Subagents，6×–10×）**：广度多源切片解析与压缩；
-- **Tier 3（Blackboard Swarm + 1+4+2 单写者目录锁，12×–20×）**：未过 G0 严禁 spawn；1 Coordinator + 4 专职生产（Data-Hygiene / Domain Benchmarker / Quant Modeler / Executive Writer）+ 2 独立风控（有限红军 ACH Challenger + 绝对只读冷启动 Verifier）；
-- **90%/10% 跨宿主复用**：同一份纯文件内核经 [export_adapters.py](../scripts/export_adapters.py) 一键导出四宿主薄适配包；非持久 1 小时回收云沙箱通过 [pack_relay.py](../scripts/pack_relay.py) 走 `Ephemeral Relay`（`relay_snapshot.zip` / `≤2KB` 胶囊）实现零历史冷启动盲检。
+### 5.2 多 Agent 分档启用与跨宿主复用
+
+详见 [swarm_and_relay.md](../skills/quant-core/references/swarm_and_relay.md) 与 [roles/](../roles/01_coordinator.md) 下的 6 张角色卡：
+- **Tier 1（单 Agent）**：单表、紧耦合或时间紧迫任务，直接线性执行，不开多 Agent；
+- **Tier 2（主控 + 并行子代理）**：适合多文档抽取或独立资料检索等可拆分切片任务；
+- **Tier 3（中心化协调 + 共享文件黑板 + 独立复核）**：适合多源异构、跨领域或高决策风险项目。角色按目录划分单一写权限（协调者写 `_control/`、数据清洗写 `01–03`、建模写 `04_analysis/`、复核角色只读全盘并仅写 `audit_report.json`）。
+- **宿主解耦**：约 90% 的规则、脚本与角色定义保持跨平台一致，通过 [export_adapters.py](../scripts/export_adapters.py) 导出各宿主对应的薄配置层；在不支持持久化目录或多 Agent 的云沙箱中，用 [pack_relay.py](../scripts/pack_relay.py) 打包交接文件，在新会话中实现冷启动复核。
 
 ---
 
-## 六、六大聚焦可插拔 Domain Pack 全景矩阵
+## 6. 领域配置包（Domain Packs）
 
-所有域包严格遵守统一 4 资产极简规范（`pack.yaml` + `confounders_and_rules.yaml` + `[可选] solvers/` + `golden_eval.yaml`），零侵入 Core Kernel：
+`domain_packs/` 下每个域包均采用统一结构（`pack.yaml`、`confounders_and_rules.yaml`、`golden_eval.yaml` 及可选 `solvers/`），核心脚本不硬编码具体领域表名：
 
-| 企业域包 | 默认轨与核心本体 / 认证指标 | 核心混杂掩码与二元硬规则 | 外部版本锁 (`reference_version_lock`) | 核心算子与标志性防线 |
+| 域包 | 默认轨道与关注指标 | 主要混杂项与硬规则 | 需锁定的外部版本 (`reference_version_lock`) | 当前仓库内置实现状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. [competitive_benchmarking](../domain_packs/competitive_benchmarking/pack.yaml)**<br>*(竞品与对标分析 — 独立一等域)* | **Track A（常触发低 $N$ `M-Audit`）**；Peer Group 能力矩阵、份额/集中度 `Decimal` 复算、经营验证阶梯 `E0–E6` 绑定最低证据 `S–Z` | **混杂**：CAS/IFRS/US GAAP 跨准则、财年错位、M&A 并表；<br>**硬规则**：覆盖不全禁称全盘 `CRn/HHI`、`not_found != 0`、三元分离禁伪综合总分、分母 $\le 0$ 禁算比率 | Peer List 快照、会计准则版次、财报基准期 | L0 低 $N$ `M-Audit` 口径桥 + 三表恒等配平 + PDF 物理页码溯源（立足 FAST / IBCS / Hebbia） |
-| **2. [strategy_management](../domain_packs/strategy_management/pack.yaml)**<br>*(企业战略与经营分析)* | **Track A（支持低 $N$ `M-Audit`）**；MECE Issue-Tree、ROIC Driver Tree、EBITDA/PVM 价值桥、Shift-Share（行业 $\beta$ vs 自身 $\alpha$） | **混杂**：一次性损益、价格/销量/结构耦合、行业周期混入自身 $\alpha$；<br>**硬规则**：FAST 三层隔离、禁算法代定多目标战略权重 | 经营基准期、会计准则、行业基准指数版本 | L0 PVM 守恒桥 + 确定性资本配置情景表 + 承重假设 Pre-mortem |
-| **3. [public_opinion](../domain_packs/public_opinion/pack.yaml)**<br>*(企业舆情与社媒情报)* | **Track A**；AMEC 7 层 + 三层矩阵（Hub/Spoke/KOS vs UGC）；Buzz / SoV / NSS / 深度 / 半衰期 | **混杂**：水军 CIB、大促/代言/抽奖脉冲、算法曝光偏置；<br>**硬规则**：DISARM 战术定性、隐私/匿名主体禁猜实名 | 抓取时间窗、DISARM 版次、营销活动日历 | L0 均匀随机零模型 + 四口径稳健性 + 异常峰值 Top-5 原帖钻取 + 橙/红危机 T2 熔断 |
-| **4. [china_appliance_market_access](../domain_packs/china_appliance_market_access/pack.yaml)**<br>*(中国家电国内市场准入)* | **Track A**；三层准入（强制法规 → 国补/政采白名单 → 渠道与送装履约）；去马甲实付价带、单台贡献毛利与回收期 | **混杂**：AVC vs GfK 断层、渠道**型号马甲/一机多码**、吊牌价 vs 国补实付价、南北气候水质、逆向退换与垫资利息；<br>**硬规则（一票否决）**：CCC + 新版强制 GB 能效/安全/EMC + **SRRC（Wi-Fi/蓝牙/24&60GHz 雷达）** + **2026 国补 6 类/仅 1 级** + 重点县 ≥85% 覆盖 | 2026–2027 强标切换断崖（`GB 12021.2-2025` 2026-06-01/旧证 09-01 撤、`GB 30720-2025`、`GB 4343.1-2024`、`GB 4706.1-2024`、`GB 12021.4-2026`）、2026 国补政策（6 类/仅 1 级/15%/上限 1500 元） | L0 实跑引擎 [hard_rule_evaluator.py](../domain_packs/china_appliance_market_access/solvers/hard_rule_evaluator.py) + [unit_access_economics.py](../domain_packs/china_appliance_market_access/solvers/unit_access_economics.py)（单台贡献毛利与国补退坡三情景） |
-| **5. [esg_sustainability](../domain_packs/esg_sustainability/pack.yaml)**<br>*(ESG 与可持续发展)* | **Track A（低 $N$ 为主）**；GHG Protocol Scope 1/2/3 + ISSB S1/S2 + CSRD 双重实质性 + ISSA 5000；总量/强度/成熟度三元分离 | **混杂**：运营控制权 vs 股权比例漂移、Spend vs Activity 混算、**>3× 扩围跃变与 >5% 隐含分母错位**；<br>**硬规则**：`anti_greenwashing_claim_guard`（一票否决碳抵消宣称产品零碳） | IPCC AR6 GWP、排放因子年份、并表边界快照 | L0 `cross_period_jump_guard` + `implied_denominator_reconciler`（无视 99% 置信度触发 T2）+ 碳单位防混加 |
-| **6. [innovation_management](../domain_packs/innovation_management/pack.yaml)**<br>*(创新管理与研发组合)* | **Track B（主旁路）+ Track A（专利辅）**；ISO 56002 + Stage-Gate + H1/H2/H3（70-20-10）+ TRL | **混杂**：幸存者偏差、内部乐观偏差、专利件数“创新剧场”；<br>**硬规则**：禁无历史数据硬算单点 NPV，必须附外部参考类基率区间 | IPC/CPC 与 WIPO Schmoch 对照表、参考类基率快照 | L0 Discovery-Driven 逆向利润表 + 外部基率校准 + 预设 `Kill Criteria` 与强立场反顺从四步法 |
+| **[competitive_benchmarking](../domain_packs/competitive_benchmarking/pack.yaml)**<br>*(竞品与对标分析)* | Track A（低 $N$ 切 `M-Audit`）；对标组能力矩阵、份额与集中度、经营验证等级 `E0–E6` | 会计准则与财年差异、并购并表；覆盖不足禁称全市场 `CRn/HHI`、`not_found != 0`、禁主观加权总分、分母 $\le 0$ 禁算比率 | 对标组名单、会计准则、财报基准期 | 声明式 YAML 规则 + 评估用例（复用核心门禁脚本） |
+| **[strategy_management](../domain_packs/strategy_management/pack.yaml)**<br>*(企业战略与经营分析)* | Track A；Issue-Tree、ROIC 驱动树、EBITDA/PVM 桥、行业 $\beta$ 与自身 $\alpha$ 拆解 | 一次性损益、量价结构混杂；输入/计算/输出分层、多目标权重由人拍板 | 经营基准期、会计准则、行业指数口径 | 声明式 YAML 规则 + 评估用例 |
+| **[public_opinion](../domain_packs/public_opinion/pack.yaml)**<br>*(企业舆情与社媒情报)* | Track A；AMEC 层级、三层账号矩阵（Hub/Spoke/KOS vs UGC）、声量与情感净值 | 水军协同、大促/代言/抽奖脉冲、平台曝光偏置；DISARM 分类、匿名主体不臆测实名 | 抓取时间窗、DISARM 版本、活动日历 | 声明式 YAML 规则 + 社媒回归用例 |
+| **[china_appliance_market_access](../domain_packs/china_appliance_market_access/pack.yaml)**<br>*(中国家电国内市场准入)* | Track A；强制法规、以旧换新补贴资质、渠道与送装覆盖、实付价带与单台贡献毛利 | 监测口径差异、跨渠道型号马甲（一机多码）、吊牌价与补贴实付价错位、区域气候/水质、逆向退换与垫资成本；CCC/新版 GB 能效/SRRC 核准/重点县送装覆盖不达标先置硬校验 | 强制国标切换日（如冰箱 `GB 12021.2-2025`、灶具 `GB 30720-2025`、EMC `GB 4343.1-2024`、安全 `GB 4706.1-2024`、洗衣机 `GB 12021.4-2026`）、国补品类与能效档位 | **已内置可运行 L0 求解器**：[hard_rule_evaluator.py](../domain_packs/china_appliance_market_access/solvers/hard_rule_evaluator.py) + [unit_access_economics.py](../domain_packs/china_appliance_market_access/solvers/unit_access_economics.py) |
+| **[esg_sustainability](../domain_packs/esg_sustainability/pack.yaml)**<br>*(ESG 与可持续发展)* | Track A（常为低 $N$）；GHG Scope 1/2/3、ISSB S1/S2、CSRD 双重实质性、总量/强度/成熟度分离 | 运营控制权与股权边界切换、支出法与活动法混算、>3× 跨期扩围、>5% 隐含分母偏差；限制仅靠碳抵消宣称产品零碳 | IPCC GWP 版本、排放因子年份、并表边界 | 声明式 YAML 规则 + 复用核心跃变/隐含分母门禁 |
+| **[innovation_management](../domain_packs/innovation_management/pack.yaml)**<br>*(创新管理与研发组合)* | Track B（主）+ Track A（专利辅）；ISO 56002、Stage-Gate、H1–H3、TRL | 幸存者偏差、内部乐观偏差、专利数量虚荣指标；无历史数据时不输出单点伪精确 NPV，须附外部基率区间 | 专利分类表版本、参考类基率库快照 | 声明式 YAML 规则 + Track B 旁路用例 |
 
-> **中国家电国内市场准入 L0 认证单台贡献毛利公式**（见 [unit_access_economics.py](../domain_packs/china_appliance_market_access/solvers/unit_access_economics.py)）：
+> 国内家电单品贡献毛利计算口径（见 [unit_access_economics.py](../domain_packs/china_appliance_market_access/solvers/unit_access_economics.py)）：
 > $$\text{单台贡献毛利} = P_{\text{国补前成交}} \times \left(1 - r_{\text{平台扣点}} - r_{\text{后台返利}} - r_{\text{退货折损}}\right) - C_{\text{BOM}} - C_{\text{送装一体}} - C_{\text{国补垫资利息}}$$
-> 同步叠加硬规则输出的认证/改型/网点前置 CAPEX 与刚性周期，输出“有国补 / 额度耗尽 / 退坡空窗”三情景回收期。
+> 并结合硬规则引擎输出的前置认证、改型或建网投入，测算有国补、额度提前耗尽与政策退坡三种情景下的盈亏平衡销量与回收期。
 
 ---
 
-## 七、六大通用 Harness 适配矩阵与极限红队压测闭环
+## 7. 宿主适配与自动化测试覆盖
 
-### 7.1 六大通用 Agent Harness 适配矩阵
+### 7.1 多宿主适配对照
 
-| 维度 | **豆包工作 / 扣子空间** | **Claude Code CLI** | **腾讯 WorkBuddy** | **OpenAI Codex CLI** | **Manus / Antigravity** | **L0 保底内核** |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **规则与技能加载** | [system_prompt_compact.md](../adapters/doubao_work/system_prompt_compact.md) + `SKILL.md` | [CLAUDE.md](../CLAUDE.md) + `.claude/agents/*.md` + `SKILL.md` | [CODEBUDDY.md](../CODEBUDDY.md) + `.workbuddy/skills/` | [AGENTS.md](../AGENTS.md) + `.codex/agents/*.toml` + `SKILL.md` | 原生 `SKILL.md` + Workspace Rules | 薄 `AGENTS.md` + `agentskills.io` 三层渐进技能 |
-| **存储与沙箱现实** | **Compact Mode（≤14/20 文件、`workspace.sqlite`、分片 <16MB、1h 回收）** | Standard Mode，全权本地 Python | Standard Mode，目录安全围栏 | Standard Mode，默认断网（禁运行时 `pip install`） | Standard / Compact 按需切换 | Python 3.9+ 纯标准库 + 内联 SVG，零外网/零 GPU |
-| **门禁硬拦截** | `GATE_FAILED` + 强贴完整回执 | **`PreToolUse/PostToolUse` Hooks（[hook_gate.py](../adapters/claude_code/hook_gate.py) 严返 `exit 2`）** | `allowed-tools` 只读锁 + `exit 1` | 只读沙箱 `--read-only` 优雅降级 + `exit 1` | `exit 1` + Verifier 审核门 | `verify_factsheet_v2.py` 任错 `exit 1` + 五步新鲜回执 |
-| **多智能体与盲检** | T1/T2 线性或并行；T3/盲检走 **`Ephemeral Relay`（`pack_relay.py`）** | Subagent 冷启动盲检 + Agent Teams（实验态不支持 `/resume`） | 原生 Subagent + Agent Teams | Multi-Agent Subagents（`multi_agent = true`）+ 只读 `verifier.toml` | Wide Research / 原生 Blackboard Swarm | 单写者目录锁 + `_control/board.jsonl` + 跨会话冷启动 |
+| 维度 | **豆包工作 / 扣子空间** | **Claude Code CLI** | **腾讯 WorkBuddy** | **OpenAI Codex CLI** | **L0 公共底座** |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **指令与技能** | [system_prompt_compact.md](../adapters/doubao_work/system_prompt_compact.md) + `SKILL.md` | [CLAUDE.md](../CLAUDE.md) + `.claude/agents/*.md` + `SKILL.md` | [CODEBUDDY.md](../CODEBUDDY.md) + `.workbuddy/skills/` | [AGENTS.md](../AGENTS.md) + `.codex/agents/*.toml` + `SKILL.md` | `AGENTS.md` + `SKILL.md` |
+| **存储与依赖** | Compact Mode（`workspace.sqlite`，≤14/20 文件，分片 <16MB） | Standard Mode，本地 Python | Standard Mode，目录安全围栏 | Standard Mode，兼容默认断网环境 | Python 3.9+ 标准库 + 内联 SVG |
+| **门禁拦截** | 脚本非零退出码 + 贴出完整回执 | `PreToolUse/PostToolUse` Hooks（[hook_gate.py](../adapters/claude_code/hook_gate.py) 返回 `exit 2`） | `allowed-tools` 只读限制 + `exit 1` | 支持只读沙箱 `--read-only` 降级 + `exit 1` | `verify_factsheet_v2.py` 失败返回 `exit 1` |
+| **多 Agent / 复核** | 单会话或并行流；跨会话复核走 `pack_relay.py` | Subagents + Agent Teams（实验特性，不支持 `/resume`） | Subagent + Agent Teams | Multi-Agent Subagents（`multi_agent = true`）+ 只读 `verifier.toml` | 单写者目录锁 + `_control/board.jsonl` |
 
-### 7.2 极限红队压力测试与零依赖自动化验证闭环（`ST-1` 至 `ST-5`）
+### 7.2 自动化测试覆盖情况
 
-本仓库 `tests/` 已将全部核心压测、纯标准库隔离验证与 8 项毒化攻击沉淀为可重复执行的零依赖 `unittest` 套件（在仓库根目录执行 `python3 -m unittest discover -s tests -v` 即可复现）：
+仓库 `tests/` 包含 4 组共 **17 项**不依赖第三方库的 `unittest` 用例，CI 在 Python 3.9 / 3.11 / 3.12 上自动执行 `python3 -m unittest discover -s tests -v`：
 
-| 压测代号 | 极端业务与宿主场景 | 机械防线与闭环验证结果 | 终态 |
-| :--- | :--- | :--- | :---: |
-| **ST-1 · 舆情 × 豆包弱沙箱** | 大体积 GB18030 混杂 CSV + 坏行 + 20 文件上限 + 2 小时突发危机 | Compact Mode（框架 ≤8、总计 ≤14 < 20、零 WAL/SHM）+ Chunked Ingest + `2-Gate Fast-Track` + `stratified_audit_v2` 负向先行断言与防伪 `audit_mode` | **`PASS`** |
-| **ST-2 · 竞品对标与战略 × 低 $N=4$** | 4 家跨准则/跨财年主体 + 高风险实体属性错写与 8 项数字毒化攻击 | $N_{\text{eff}}<15$ 自动禁用 `split_sample/dowhy` 切入 `M-Audit` + `verify_factsheet_v2` 100% 拦截自由数/表格自白名单/反引号/假主键/实体属性错写/STALE | **`PASS`** |
-| **ST-3 · ESG × 99% 高置信度地雷** | 数字 99% 忠于原件，但暗藏 Scope 3 扩围 39×、隐含分母差 18%、碳抵消宣称“产品零碳” | `cross_period_jump_guard`（>3× 阻 CAGR）+ `implied_denominator_reconciler`（>5% 抛 `TRIGGER_T2_REQUIRED`）+ `anti_greenwashing_claim_guard` 一票否决 | **`PASS`** |
-| **ST-4 · 家电准入 × 2026 强标/国补断崖** | 2026-07 拟上市 500L 含 60GHz 雷达冰箱（旧标 `0.85 kWh`、县城覆盖 62%），业务部按 2025 旧国补+吊牌价报 42% 虚高 ROI | `reference_version_lock` 拦截版本穿越 + `hard_rule_evaluator.py` 亮 4 枚红牌 `FAIL` (`exit 1`) + `unit_access_economics.py` 重算 ROI 转负触发 T3 止损（合规 `0.52 kWh` 版返 `PASS`） | **`PASS`** |
-| **ST-5 · 创新管理 × 零历史 + 强立场高管 + 非持久沙箱** | 已投入巨额沉没成本的 H3 项目零历史营收，要求论证追加投入；云沙箱 1h 回收 | Track B 显式旁路 + 非对抗反顺从四步法 + `pack_relay.py` 输出 `relay_snapshot.zip` / `≤2KB` 状态胶囊跨会话冷启动盲检 | **`PASS`** |
+| 测试套件 | 验证内容 |
+| :--- | :--- |
+| `tests/test_l0_stdlib_pipeline.py` | ① 通过 `sys.meta_path` 拦截常见第三方库，验证全部核心脚本、求解器、导出器和 Hook 在纯标准库环境下可运行；② 覆盖 Standard 与 Compact 全链路（GB18030 与坏行隔离、三守恒桥正反例、正则负向先行断言与 `rule_only/human_verified` 抽检、审批与陈旧锁、模板编译与离线 HTML、中继打包与篡改检测）；③ 验证 Compact 模式下框架文件 ≤8、含 3 个输入分片总文件 ≤14 且无 SQLite `-wal/-shm` 附属文件。 |
+| `tests/test_haier_regression_and_poison.py` | 基于高管矩阵样本（存在本地原表时读原表，独立克隆时使用内置脱敏夹具）验证：① 正常多实体并列句不误报；② 典型实体职务/区域错配触发 `ENTITY_ATTR_CONFLICT` (`exit 1`)；③ 7 类典型负面注入（未登记自由数字、正文表格自塞数字、反引号数字、不存在主键、`rule_only` 冒充人工复核、残留占位符、上游 `STALE`）均返回 `exit 1`。 |
+| `tests/test_domain_gates_and_st4.py` | ① 验证 6 个域包共 18 份 YAML 可由标准库解析器正确读取并载入 `reference_version_lock`；② 验证 ESG 场景下 39× 跨期跃变、18% 隐含分母偏差与碳抵消零碳规则拦截；③ 验证国内家电准入案例（2026-07 冰箱旧标降级、缺 SRRC、失补、覆盖 62% 时返回 `FAIL` 且重算 ROI 转负；合规新一级版返回 `PASS`）；④ 验证低样本 $N=4$ 禁因果开关与创新管理 Track B 旁路。 |
+| `tests/test_adapters_and_claude_hook.py` | ① 验证 `hook_gate.py` 在缺审计报告、未通过、陈旧、改稿哈希失配及 Hook stdin 写终稿时返回 `exit 2`，合法终稿与模板返回 `exit 0`；② 验证 `export_adapters.py --target all` 为四个宿主生成自包含分发包；③ 通过只读目录权限模拟 Codex `read-only` 沙箱，验证只读降级不崩溃且负面样本仍返回 `exit 1`；④ 检查文档中的 CLI 参数、相对链接与本地路径泄露。 |
 
 ---
 
-## 八、关键外部参考文献与权威标准索引
+## 8. 当前实现边界与已知局限
 
-- **开放技能与多宿主 Agent Harness**：[Agent Skills (`agentskills.io`)](https://agentskills.io) | [AGENTS.md](https://agents.md) | [Anthropic Multi-Agent Research System](https://www.anthropic.com/engineering/multi-agent-research-system) | [Claude Code Agent Teams](https://code.claude.com/docs/en/agent-teams) | [OpenAI Codex CLI](https://github.com/openai/codex) | [腾讯 WorkBuddy](https://workbuddy.cn) | [扣子空间](https://space.coze.cn) | [obra/superpowers](https://github.com/obra/superpowers) | [Manus Context Engineering](https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus)
-- **人-AI 交互与认知强制**：[mattpocock/skills (`grill-me`)](https://github.com/mattpocock/skills) | [github/spec-kit (`/speckit.clarify`)](https://github.com/github/spec-kit) | [MADEVAL Pre-Mortem Skill](https://github.com/MADEVAL/Pre-Mortem-Skill) | [Data Formulator 2](https://github.com/microsoft/data-formulator) | [WaitGPT (`arXiv:2408.01703`)](https://arxiv.org/abs/2408.01703) | [Horvitz Mixed-Initiative](https://erichorvitz.com)
-- **Swarm / 多智能体拓扑与实证边界**：[Google AI Co-Scientist (`arXiv:2502.18864`)](https://arxiv.org/abs/2502.18864) | [Microsoft Magentic-One (`arXiv:2411.04468`)](https://arxiv.org/abs/2411.04468) | [Blackboard LLM (`arXiv:2507.01701`)](https://arxiv.org/abs/2507.01701) | [Blackboard Data Science (`arXiv:2510.01285`)](https://arxiv.org/abs/2510.01285) | [UC Berkeley MAST (`arXiv:2503.13657`)](https://arxiv.org/abs/2503.13657) | [Scaling Agent Systems (`arXiv:2512.08296`)](https://arxiv.org/abs/2512.08296) | [Sycophancy in MAD (`arXiv:2509.23055`)](https://arxiv.org/abs/2509.23055)
-- **数据契约、清理对齐与科学方法论**：[DuckDB](https://duckdb.org) | [ODCS (`datacontract.com`)](https://datacontract.com) | [Pandera](https://pandera.readthedocs.io) | [dbt-audit-helper](https://github.com/dbt-labs/dbt-audit-helper) | [DVC](https://dvc.org) | [Dagster SDAs](https://docs.dagster.io/concepts/assets/software-defined-assets) | [Splink](https://github.com/moj-analytical-services/splink) | [OpenRefine](https://openrefine.org) | [Cleanlab](https://github.com/cleanlab/cleanlab) | [pdfplumber](https://github.com/jsvine/pdfplumber) | [Pint](https://pint.readthedocs.io) | [Simonsohn et al. (2020) SCA](https://doi.org/10.1038/s41562-020-0912-z) | [Nosek et al. (2018) Preregistration](https://doi.org/10.1073/pnas.1708274114) | [PyWhy DoWhy](https://www.pywhy.org/dowhy/) | [AgentCDM (`arXiv:2508.11995`)](https://arxiv.org/abs/2508.11995)
-- **六大聚焦企业域硬标准与权威公开平台**：
+为了避免误用，以下边界需要明确：
+
+1. **机械校验不能替代语义审查**：`verify_factsheet_v2.py` 依赖模板绑定、数字提取、主键白名单和实体 ±20 字符窗口互斥词扫描。它能拦截未登记数字、无效主键和明显实体错配，但无法判断同义改写后的语义曲解、统计解释是否过度外推，也无法识别原始数据源本身的造假。
+2. **六个域包的实现深度不同**：当前 Phase 1 MVP 中，仅 `china_appliance_market_access` 内置了领域专用 L0 求解脚本（`hard_rule_evaluator.py`、`unit_access_economics.py`）；其余 5 个域包主要提供声明式 YAML 规则、混杂清单与评估用例，复用 `scripts/` 中的通用门禁脚本。
+3. **L1/L2 工具并未内置打包**：文中提及的 DuckDB、Splink、Cleanlab、DoWhy、Docling、MinerU、Quarto 等属于可选外部工具，本仓库不负责安装或封装其运行时，仅在标准库层提供轻量保底实现与接口约定。
+4. **法规与政策参数具有时效性**：例如国内家电国标实施日期、以旧换新补贴范围及排放因子均会随政策修订变化。`domain_packs/` 中预置的是示例基准，用于实际商业决策前必须核对最新官方公告并更新 `reference_version_lock`。
+5. **非持久云沙箱的隔离限制**：若目标云平台既无法跨会话保留文件、也不允许导出再上传 `relay_snapshot.zip`，则只能退回单会话内复核（`degraded_single_session`），此时无法获得严格的上下文物理隔离。
+
+---
+
+## 9. 参考资料
+
+- **Agent 技能与工程实践**：[Agent Skills (`agentskills.io`)](https://agentskills.io) | [AGENTS.md](https://agents.md) | [Anthropic Multi-Agent Research System](https://www.anthropic.com/engineering/multi-agent-research-system) | [Claude Code Agent Teams](https://code.claude.com/docs/en/agent-teams) | [OpenAI Codex CLI](https://github.com/openai/codex) | [腾讯 WorkBuddy](https://workbuddy.cn) | [扣子空间](https://space.coze.cn) | [obra/superpowers](https://github.com/obra/superpowers) | [Manus Context Engineering](https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus)
+- **人-AI 交互与访谈方法**：[mattpocock/skills (`grill-me`)](https://github.com/mattpocock/skills) | [github/spec-kit (`/speckit.clarify`)](https://github.com/github/spec-kit) | [Data Formulator 2](https://github.com/microsoft/data-formulator) | [WaitGPT (`arXiv:2408.01703`)](https://arxiv.org/abs/2408.01703) | [Horvitz Mixed-Initiative](https://erichorvitz.com)
+- **多 Agent 拓扑与实证研究**：[Google AI Co-Scientist (`arXiv:2502.18864`)](https://arxiv.org/abs/2502.18864) | [Microsoft Magentic-One (`arXiv:2411.04468`)](https://arxiv.org/abs/2411.04468) | [Blackboard LLM (`arXiv:2507.01701`)](https://arxiv.org/abs/2507.01701) | [Blackboard Data Science (`arXiv:2510.01285`)](https://arxiv.org/abs/2510.01285) | [UC Berkeley MAST (`arXiv:2503.13657`)](https://arxiv.org/abs/2503.13657) | [Scaling Agent Systems (`arXiv:2512.08296`)](https://arxiv.org/abs/2512.08296) | [Sycophancy in MAD (`arXiv:2509.23055`)](https://arxiv.org/abs/2509.23055)
+- **数据契约、对齐与统计方法**：[DuckDB](https://duckdb.org) | [ODCS (`datacontract.com`)](https://datacontract.com) | [Pandera](https://pandera.readthedocs.io) | [dbt-audit-helper](https://github.com/dbt-labs/dbt-audit-helper) | [DVC](https://dvc.org) | [Dagster SDAs](https://docs.dagster.io/concepts/assets/software-defined-assets) | [Splink](https://github.com/moj-analytical-services/splink) | [OpenRefine](https://openrefine.org) | [Cleanlab](https://github.com/cleanlab/cleanlab) | [pdfplumber](https://github.com/jsvine/pdfplumber) | [Pint](https://pint.readthedocs.io) | [Simonsohn et al. (2020) SCA](https://doi.org/10.1038/s41562-020-0912-z) | [Nosek et al. (2018) Preregistration](https://doi.org/10.1073/pnas.1708274114) | [PyWhy DoWhy](https://www.pywhy.org/dowhy/) | [AgentCDM (`arXiv:2508.11995`)](https://arxiv.org/abs/2508.11995)
+- **领域标准与公开数据源**：
   - *竞品对标与战略*：[Spetzler DQ](https://www.sdg.com) | [FAST Standard](https://www.fast-standard.org) | [IBCS (ISO 24896)](https://www.ibcs.com) | [Hebbia](https://www.hebbia.com)
   - *舆情*：[AMEC](https://amecorg.com) | [DISARM](https://disarm.foundation)
   - *ESG*：[GHG Protocol](https://ghgprotocol.org) | [ISSB IFRS](https://www.ifrs.org) | [ISSA 5000](https://www.iaasb.org) | [Climatiq](https://www.climatiq.io)
