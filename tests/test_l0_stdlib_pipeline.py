@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import csv
 import json
-import os
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +18,7 @@ PACK_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = PACK_ROOT / "scripts"
 SOLVERS_DIR = PACK_ROOT / "domain_packs" / "china_appliance_market_access" / "solvers"
 HOOK_GATE = PACK_ROOT / "adapters" / "claude_code" / "hook_gate.py"
+DEMO_SCRIPT = PACK_ROOT / "examples" / "appliance_orders" / "run_demo.py"
 
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -90,6 +90,20 @@ def run_pure_stdlib(script: Path, args: list[str], stdin_text: str | None = None
     return subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, cwd=str(PACK_ROOT))
 
 
+def _fill_spec_for_approval(ws: Path, ref_lock: dict[str, object] | None = None) -> None:
+    """Populate concrete non-placeholder study_spec.yaml fields required by hardened P0-9 approve gate."""
+    spec = common.load_spec(ws)
+    spec["decision_question"] = "评估测试数据集核心指标趋势与口径稳健性"
+    spec["audience"] = "内部研究与风控评审组"
+    spec["decision_use"] = "决定是否采纳当前口径推进后续决策"
+    spec["reference_version_lock"] = (
+        dict(ref_lock)
+        if ref_lock is not None
+        else {"disarm_version": "1.5", "evaluation_date": "2026-07-01"}
+    )
+    common.save_spec(ws, spec)
+
+
 def _write_basic_template_and_factsheet(ws: Path, include_chart: bool = True) -> tuple[Path, Path]:
     tpl = ws / "05_delivery" / "report.tpl.md"
     fs_path = ws / "04_analysis" / "factsheet.json"
@@ -148,8 +162,7 @@ def _write_basic_template_and_factsheet(ws: Path, include_chart: bool = True) ->
 
 class TestL0StdlibPipeline(unittest.TestCase):
     def test_01_all_scripts_zero_third_party_stdlib_isolation(self) -> None:
-        """All 10 scripts + export_adapters + solvers + hook_gate must execute with 3rd-party packages blocked."""
-        # Verify common.py and __init__.py import cleanly under blocked third-party modules
+        """All scripts (incl. modular split & align_apply), export_adapters, solvers, hook_gate & demo run with 3rd-party blocked."""
         import_check = (
             "import importlib.abc, sys\n"
             f"BLOCKED = set({list(BLOCKED_THIRD_PARTY)!r})\n"
@@ -159,16 +172,18 @@ class TestL0StdlibPipeline(unittest.TestCase):
             "        return None\n"
             "sys.meta_path.insert(0, F())\n"
             f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
-            "import __init__ as pkg_init, common\n"
+            "import __init__ as pkg_init, common, constants, yaml_lite, units, io_utils, gates_engine\n"
             "assert pkg_init.__version__\n"
-            "assert common.parse_yaml_stdlib('a: 1\\nb: [2, 3]\\n') == {'a': 1, 'b': [2, 3]}\n"
+            "assert constants.TRIGGER_REDLINE == 'TR-R'\n"
+            "assert yaml_lite.parse_yaml_stdlib('a: 1\\nb: [2, 3]\\nc: []\\nd: {}\\n') == {'a': 1, 'b': [2, 3], 'c': [], 'd': {}}\n"
         )
         r_imp = subprocess.run([sys.executable, "-c", import_check], capture_output=True, text=True)
-        self.assertEqual(r_imp.returncode, 0, msg=f"common/__init__ stdlib import failed: {r_imp.stderr}")
+        self.assertEqual(r_imp.returncode, 0, msg=f"Core module stdlib import failed: {r_imp.stderr}")
 
         cli_targets = [
             SCRIPTS_DIR / "init_study.py",
             SCRIPTS_DIR / "eda_probe_v2.py",
+            SCRIPTS_DIR / "align_apply.py",
             SCRIPTS_DIR / "conservation_bridge.py",
             SCRIPTS_DIR / "stratified_audit_v2.py",
             SCRIPTS_DIR / "state_and_gates.py",
@@ -179,6 +194,7 @@ class TestL0StdlibPipeline(unittest.TestCase):
             SOLVERS_DIR / "hard_rule_evaluator.py",
             SOLVERS_DIR / "unit_access_economics.py",
             HOOK_GATE,
+            DEMO_SCRIPT,
         ]
         for script in cli_targets:
             with self.subTest(script=script.name):
@@ -194,10 +210,8 @@ class TestL0StdlibPipeline(unittest.TestCase):
         with self.assertRaises(common.UnitMismatchError):
             _ = common.Qty(Decimal("10"), "kg") + common.Qty(Decimal("5"), "kWh")
 
-        # OpenRefine key collision fingerprint
         self.assertEqual(common.openrefine_fingerprint("Haier, Qingdao!"), common.openrefine_fingerprint("qingdao haier"))
 
-        # ASOF join: strictly no look-ahead bias
         facts = [{"id": "F1", "ts": "2026-05-15"}, {"id": "F2", "ts": "2026-06-15"}]
         refs = [
             {"effective_ts": "2026-01-01", "std": "GB-2015"},
@@ -208,7 +222,6 @@ class TestL0StdlibPipeline(unittest.TestCase):
         self.assertEqual(joined[0]["std"], "GB-2015")
         self.assertEqual(joined[1]["std"], "GB-2025")
 
-        # Weakest grade & rubber stamp
         self.assertEqual(common.weakest_grade(["S", "A", "C"]), "C")
         self.assertFalse(common.can_claim_holds("C"))
         self.assertTrue(common.can_claim_holds("B"))
@@ -260,27 +273,23 @@ class TestL0StdlibPipeline(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 0, r.stderr)
             card = json.loads(r.stdout)
-            # Raw inputs strictly untouched
+            # Raw inputs strictly untouched & quarantine goes to 01_staged (NEVER 00_raw!)
             self.assertEqual(common.sha256_file(p1), p1_sha_before)
             self.assertEqual(common.sha256_file(p2), p2_sha_before)
             self.assertEqual(card["row_summary"]["valid_rows"], 4)
             self.assertGreaterEqual(card["row_summary"]["rejected_rows"], 1)
             self.assertTrue(card["partial_period"]["is_partial_period"])
-            self.assertTrue((ws / "00_raw" / "quarantine_rejects.csv").exists())
-            self.assertTrue((ws / "00_raw" / "raw_manifest.json").exists())
+            self.assertTrue((ws / "01_staged" / "quarantine_rejects.csv").exists())
+            self.assertFalse((ws / "00_raw" / "quarantine_rejects.csv").exists())
+            self.assertTrue((ws / "_control" / "raw_manifest.json").exists())
+            self.assertFalse((ws / "00_raw" / "raw_manifest.json").exists())
             self.assertEqual(len(card["manifest"]["part_sha256"]), 2)
 
             # 3. conservation_bridge (positive + fan-out negative + value mismatch negative)
             raw_clean = ws / "01_staged" / "raw_clean.csv"
             aligned_ok = ws / "03_aligned" / "aligned_ok.csv"
-            raw_clean.write_text(
-                "order_id,amount\nO1,100.00\nO2,200.50\nO3,-50.00\n",
-                encoding="utf-8",
-            )
-            aligned_ok.write_text(
-                "order_id,net_amount\nO1,90.00\nO2,190.50\n",
-                encoding="utf-8",
-            )
+            raw_clean.write_text("order_id,amount\nO1,100.00\nO2,200.50\nO3,-50.00\n", encoding="utf-8")
+            aligned_ok.write_text("order_id,net_amount\nO1,90.00\nO2,190.50\n", encoding="utf-8")
             bridge_spec = ws / "02_mappings" / "bridge_ok.json"
             bridge_spec.write_text(
                 json.dumps(
@@ -308,10 +317,7 @@ class TestL0StdlibPipeline(unittest.TestCase):
 
             # Fan-out failure (duplicate PK)
             aligned_fanout = ws / "03_aligned" / "aligned_fanout.csv"
-            aligned_fanout.write_text(
-                "order_id,net_amount\nO1,90.00\nO1,90.00\nO2,190.50\n",
-                encoding="utf-8",
-            )
+            aligned_fanout.write_text("order_id,net_amount\nO1,90.00\nO1,90.00\nO2,190.50\n", encoding="utf-8")
             r_fan = run_pure_stdlib(
                 SCRIPTS_DIR / "conservation_bridge.py",
                 ["--workspace", str(ws), "--raw", str(raw_clean), "--aligned", str(aligned_fanout), "--spec", str(bridge_spec)],
@@ -342,10 +348,7 @@ class TestL0StdlibPipeline(unittest.TestCase):
                 encoding="utf-8",
             )
             rules_f = ws / "02_mappings" / "rules.json"
-            rules_f.write_text(
-                json.dumps({"tech": {"patterns": [r"标准(?!日)", r"专利"]}}, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            rules_f.write_text(json.dumps({"tech": {"patterns": [r"标准(?!日)", r"专利"]}}, ensure_ascii=False), encoding="utf-8")
             r_samp = run_pure_stdlib(
                 SCRIPTS_DIR / "stratified_audit_v2.py",
                 [
@@ -356,12 +359,10 @@ class TestL0StdlibPipeline(unittest.TestCase):
             )
             self.assertEqual(r_samp.returncode, 0, r_samp.stderr)
             samp_out = json.loads(r_samp.stdout)
-            # Negative lookahead `标准(?!日)` must match row 1 & 3 ONLY (exclude row 2 "标准日"!)
             self.assertEqual(samp_out["per_category"]["tech"]["population_hits"], 2)
             self.assertEqual(samp_out["sampled_neg"], 3)
             self.assertEqual(samp_out["audit_mode"], "rule_only")
 
-            # Score before human backfill with --require-human -> exit 1
             r_sc_fail = run_pure_stdlib(
                 SCRIPTS_DIR / "stratified_audit_v2.py",
                 ["--workspace", str(ws), "--mode", "score", "--require-human"],
@@ -369,7 +370,6 @@ class TestL0StdlibPipeline(unittest.TestCase):
             self.assertEqual(r_sc_fail.returncode, 1)
             self.assertEqual(json.loads(r_sc_fail.stdout)["audit_mode"], "rule_only")
 
-            # Backfill genuine human verdicts
             audit_csv = ws / "02_mappings" / "exceptions_and_overrides.csv"
             with audit_csv.open("r", encoding="utf-8-sig", newline="") as fh:
                 rows = list(csv.DictReader(fh))
@@ -389,12 +389,22 @@ class TestL0StdlibPipeline(unittest.TestCase):
             self.assertEqual(r_sc_ok.returncode, 0, r_sc_ok.stderr)
             self.assertEqual(json.loads(r_sc_ok.stdout)["audit_mode"], "human_verified")
 
-            # 5. state_and_gates: rubber-stamp -> exit 1; substantive -> freeze; acquisition inside/outside scope; stale
+            # 5. state_and_gates: TBD spec rejected -> fill spec -> rubber-stamp rejected -> valid approve -> acquisition (incl --url)
+            r_tbd = run_pure_stdlib(
+                SCRIPTS_DIR / "state_and_gates.py",
+                ["--workspace", str(ws), "--action", "approve", "--statement", "批准采用核心平衡面板与版本锁执行分析"],
+            )
+            self.assertEqual(r_tbd.returncode, 1)
+            self.assertEqual(json.loads(r_tbd.stdout)["code"], "SPEC_CONTAINS_PLACEHOLDERS")
+
+            _fill_spec_for_approval(ws, ref_lock={"disarm_version": "1.5"})
+
             r_bad_app = run_pure_stdlib(
                 SCRIPTS_DIR / "state_and_gates.py",
                 ["--workspace", str(ws), "--action", "approve", "--statement", "好的"],
             )
             self.assertEqual(r_bad_app.returncode, 1)
+            self.assertEqual(json.loads(r_bad_app.stdout)["code"], "RUBBER_STAMP_APPROVAL_REJECTED")
 
             r_app = run_pure_stdlib(
                 SCRIPTS_DIR / "state_and_gates.py",
@@ -404,10 +414,10 @@ class TestL0StdlibPipeline(unittest.TestCase):
                     "--ref-lock", "disarm_version=1.5",
                 ],
             )
-            self.assertEqual(r_app.returncode, 0, r_app.stderr)
+            self.assertEqual(r_app.returncode, 0, f"approve failed: stdout={r_app.stdout}\nstderr={r_app.stderr}")
             frozen_sha = json.loads(r_app.stdout)["spec_sha256"]
 
-            # In-scope acquisition preserves spec_sha256
+            # In-scope acquisition with BOTH --path AND --url (tests P0-2 empty allowed_domains YAML round-trip!)
             extra_f = ws / "00_raw" / "extra_filing.csv"
             extra_f.write_text("k,v\n1,2\n", encoding="utf-8")
             r_acq_ok = run_pure_stdlib(
@@ -416,12 +426,13 @@ class TestL0StdlibPipeline(unittest.TestCase):
                     "--workspace", str(ws), "--action", "record_acquisition",
                     "--source-id", "SRC-EXTRA-1", "--category", "official_filing",
                     "--path", "00_raw/extra_filing.csv",
+                    "--url", "https://example.org/official-filing-2026.csv",
                 ],
             )
-            self.assertEqual(r_acq_ok.returncode, 0, r_acq_ok.stderr)
+            self.assertEqual(r_acq_ok.returncode, 0, f"record_acquisition failed: stdout={r_acq_ok.stdout}\nstderr={r_acq_ok.stderr}")
             self.assertEqual(json.loads(r_acq_ok.stdout)["spec_sha256_preserved"], frozen_sha)
 
-            # Out-of-scope acquisition -> exit 1
+            # Out-of-scope acquisition -> exit 1 + exact code
             r_acq_bad = run_pure_stdlib(
                 SCRIPTS_DIR / "state_and_gates.py",
                 [
@@ -431,8 +442,9 @@ class TestL0StdlibPipeline(unittest.TestCase):
                 ],
             )
             self.assertEqual(r_acq_bad.returncode, 1)
+            self.assertEqual(json.loads(r_acq_bad.stdout)["code"], "ACQUISITION_OUT_OF_SCOPE")
 
-            # 6. compile_report + verify_factsheet_v2
+            # 6. compile_report + verify_factsheet_v2 (default isolation_level == degraded_single_session)
             tpl, fs_path = _write_basic_template_and_factsheet(ws, include_chart=True)
             out_md = ws / "05_delivery" / "report.md"
             out_html = ws / "05_delivery" / "report.html"
@@ -457,26 +469,33 @@ class TestL0StdlibPipeline(unittest.TestCase):
                     "--factsheet", str(fs_path), "--template", str(tpl),
                 ],
             )
-            self.assertEqual(r_ver.returncode, 0, r_ver.stderr)
-            self.assertTrue(json.loads(r_ver.stdout)["passed"])
+            self.assertEqual(r_ver.returncode, 0, f"verify failed: stdout={r_ver.stdout}\nstderr={r_ver.stderr}")
+            ver_data = json.loads(r_ver.stdout)
+            self.assertTrue(ver_data["passed"])
+            self.assertEqual(ver_data["isolation_level"], "degraded_single_session")
 
-            # 7. pack_relay (pack, unpack, tamper exit 1, Zip Slip exit 1, capsule <= 2000 bytes)
+            # 7. pack_relay (pack, unpack, tamper exit 1, capsule <= 2000 bytes)
             bundle = ws / "relay_snapshot.zip"
             r_pk = run_pure_stdlib(
                 SCRIPTS_DIR / "pack_relay.py",
                 ["--workspace", str(ws), "--action", "pack", "--out", str(bundle)],
             )
             self.assertEqual(r_pk.returncode, 0, r_pk.stderr)
+            bundle_sha = json.loads(r_pk.stdout)["bundle_sha256"]
 
             restored = Path(td) / "restored_ws"
             r_unpk = run_pure_stdlib(
                 SCRIPTS_DIR / "pack_relay.py",
-                ["--workspace", str(restored), "--action", "unpack", "--bundle", str(bundle)],
+                [
+                    "--workspace", str(restored),
+                    "--action", "unpack",
+                    "--bundle", str(bundle),
+                    "--expected-bundle-sha256", bundle_sha,
+                ],
             )
-            self.assertEqual(r_unpk.returncode, 0, r_unpk.stderr)
+            self.assertEqual(r_unpk.returncode, 0, r_unpk.stdout + r_unpk.stderr)
             self.assertTrue(json.loads(r_unpk.stdout)["verified"])
 
-            # Tamper zip member -> unpack must exit 1
             tampered_zip = Path(td) / "tampered.zip"
             with zipfile.ZipFile(bundle, "r") as zin, zipfile.ZipFile(tampered_zip, "w") as zout:
                 for item in zin.infolist():
@@ -486,11 +505,16 @@ class TestL0StdlibPipeline(unittest.TestCase):
                     zout.writestr(item, data)
             r_tamp = run_pure_stdlib(
                 SCRIPTS_DIR / "pack_relay.py",
-                ["--workspace", str(Path(td) / "restored_tampered"), "--action", "unpack", "--bundle", str(tampered_zip)],
+                [
+                    "--workspace", str(Path(td) / "restored_tampered"),
+                    "--action", "unpack",
+                    "--bundle", str(tampered_zip),
+                    "--allow-unverified",
+                ],
             )
             self.assertEqual(r_tamp.returncode, 1)
+            self.assertEqual(json.loads(r_tamp.stdout)["code"], "MANIFEST_SHA256_MISMATCH")
 
-            # Capsule <= 2000 UTF-8 bytes
             r_cap = run_pure_stdlib(
                 SCRIPTS_DIR / "pack_relay.py",
                 ["--workspace", str(ws), "--action", "capsule", "--max-bytes", "2000"],
@@ -498,20 +522,21 @@ class TestL0StdlibPipeline(unittest.TestCase):
             self.assertEqual(r_cap.returncode, 0, r_cap.stderr)
             self.assertLessEqual(len(r_cap.stdout.strip().encode("utf-8")), 2000)
 
-            # 8. check_stale detects drift after modifying upstream raw file OR external version lock
+            # 8. check_stale detects external version lock drift and marks audit_report.json stale
             r_stale_clean = run_pure_stdlib(
                 SCRIPTS_DIR / "state_and_gates.py",
                 ["--workspace", str(ws), "--action", "check_stale", "--current-ref-lock", "disarm_version=1.5"],
             )
-            self.assertEqual(r_stale_clean.returncode, 0, r_stale_clean.stderr)
+            self.assertEqual(r_stale_clean.returncode, 0, r_stale_clean.stdout + r_stale_clean.stderr)
 
             r_stale_lock = run_pure_stdlib(
                 SCRIPTS_DIR / "state_and_gates.py",
                 ["--workspace", str(ws), "--action", "check_stale", "--current-ref-lock", "disarm_version=2.0"],
             )
             self.assertEqual(r_stale_lock.returncode, 1)
-            self.assertTrue(json.loads(r_stale_lock.stdout)["stale"])
-            # Also verify audit_report.json was marked stale/passed=False
+            stale_out = json.loads(r_stale_lock.stdout)
+            self.assertTrue(stale_out["stale"])
+            self.assertIn("REFERENCE_VERSION_LOCK_DRIFT", {x["code"] for x in stale_out["reasons"]})
             ar_after = json.loads((ws / "04_analysis" / "audit_report.json").read_text(encoding="utf-8"))
             self.assertTrue(ar_after["stale"])
             self.assertFalse(ar_after["passed"])
@@ -529,7 +554,6 @@ class TestL0StdlibPipeline(unittest.TestCase):
             )
             self.assertEqual(r_init.returncode, 0, r_init.stderr)
 
-            # 3 user chunked CSVs in 00_raw/
             user_files: list[Path] = []
             for idx in range(1, 4):
                 p = ws / "00_raw" / f"chunk_0{idx}.csv"
@@ -543,7 +567,6 @@ class TestL0StdlibPipeline(unittest.TestCase):
                     p.write_text(content, encoding="utf-8")
                 user_files.append(p)
 
-            # Probe & stage into workspace.sqlite
             r_pr = run_pure_stdlib(
                 SCRIPTS_DIR / "eda_probe_v2.py",
                 [
@@ -557,7 +580,6 @@ class TestL0StdlibPipeline(unittest.TestCase):
             self.assertEqual(r_pr.returncode, 0, r_pr.stderr)
             self.assertEqual(json.loads(r_pr.stdout)["row_summary"]["quarantine_target"], "sqlite://quarantine_rejects")
 
-            # Write aligned table inside workspace.sqlite and run conservation bridge via temp external spec
             conn = sqlite3.connect(str(ws / "workspace.sqlite"))
             conn.execute("CREATE TABLE aligned_crisis AS SELECT post_id, amount FROM staged_crisis")
             conn.commit()
@@ -574,7 +596,6 @@ class TestL0StdlibPipeline(unittest.TestCase):
             )
             self.assertEqual(r_cb.returncode, 0, r_cb.stderr)
 
-            # Stratified audit in compact mode (uses workspace.sqlite, creates NO extra CSV!)
             ext_rules = Path(td) / "rules.json"
             ext_rules.write_text(json.dumps({"cooling": [r"制冷"]}, ensure_ascii=False), encoding="utf-8")
             r_sa = run_pure_stdlib(
@@ -587,16 +608,15 @@ class TestL0StdlibPipeline(unittest.TestCase):
             )
             self.assertEqual(r_sa.returncode, 0, r_sa.stderr)
 
-            # Approve + Compile (external template to keep compact workspace lean) + Verify
+            _fill_spec_for_approval(ws, ref_lock={"disarm_version": "1.5"})
             r_ap = run_pure_stdlib(
                 SCRIPTS_DIR / "state_and_gates.py",
                 ["--workspace", str(ws), "--action", "approve", "--statement", "危机Fast-Track批准3分片样本口径"],
             )
-            self.assertEqual(r_ap.returncode, 0, r_ap.stderr)
+            self.assertEqual(r_ap.returncode, 0, r_ap.stdout + r_ap.stderr)
 
             ext_tpl = Path(td) / "report.tpl.md"
             _, fs_path = _write_basic_template_and_factsheet(ws, include_chart=True)
-            # Move template outside workspace (in compact mode, report.tpl.md is ephemeral or inline)
             ext_tpl.write_text((ws / "05_delivery" / "report.tpl.md").read_text(encoding="utf-8"), encoding="utf-8")
             (ws / "05_delivery" / "report.tpl.md").unlink()
 
@@ -612,9 +632,8 @@ class TestL0StdlibPipeline(unittest.TestCase):
                 SCRIPTS_DIR / "verify_factsheet_v2.py",
                 ["--workspace", str(ws), "--report", str(out_md), "--factsheet", str(fs_path), "--template", str(ext_tpl)],
             )
-            self.assertEqual(r_vf.returncode, 0, r_vf.stderr)
+            self.assertEqual(r_vf.returncode, 0, r_vf.stdout + r_vf.stderr)
 
-            # Check physical file count budget & zero SQLite -wal/-shm sidecars
             all_files = sorted(str(p.relative_to(ws)) for p in ws.rglob("*") if p.is_file())
             sidecars = [f for f in all_files if f.endswith("-wal") or f.endswith("-shm") or f.endswith("-journal")]
             self.assertEqual(sidecars, [], msg=f"Unexpected SQLite sidecar files found: {sidecars}")

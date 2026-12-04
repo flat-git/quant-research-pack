@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,9 +42,34 @@ def run_script(script: Path, args: list[str]) -> subprocess.CompletedProcess[str
     )
 
 
+def _replace_lock_placeholders(obj: object) -> object:
+    if isinstance(obj, dict):
+        return {k: _replace_lock_placeholders(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_replace_lock_placeholders(v) for v in obj]
+    if isinstance(obj, str):
+        s = re.sub(r"YYYY-MM-DD", "2026-07-01", obj)
+        s = re.sub(r"YYYY-QN", "2026-Q3", s)
+        s = re.sub(r"REQUIRED_AT_S\d+[A-Z]?", "LOCKED_VALUE_2026", s)
+        return s
+    return obj
+
+
+def _fill_spec_for_approval(ws: Path, dom: str) -> None:
+    spec_path = ws / "_control" / "study_spec.yaml"
+    spec = common.load_yaml(spec_path)
+    spec["title"] = f"{dom} 自动化验收测试"
+    spec["decision_question"] = f"评估 {dom} 核心量化指标与硬规则门禁结论"
+    spec["audience"] = "研发与业务评审委员会"
+    spec["decision_use"] = "作为立项与准入放行的量化依据"
+    if isinstance(spec.get("reference_version_lock"), dict):
+        spec["reference_version_lock"] = _replace_lock_placeholders(spec["reference_version_lock"])
+    common.dump_yaml(spec, spec_path)
+
+
 class TestDomainGatesAndST4(unittest.TestCase):
     def test_01_six_focused_domain_packs_and_18_yaml_stdlib_parse(self) -> None:
-        """Verify strictly 6 focused domain packs (no procurement/strategy_competitive) and all 18 YAMLs parse via pure stdlib."""
+        """Verify strictly 6 focused domain packs, honest execution_mode, zero Haier PII leaks, and all 18 YAMLs parse via pure stdlib."""
         actual_domains = {p.name for p in DOMAIN_PACKS_DIR.iterdir() if p.is_dir() and not p.name.startswith("_")}
         self.assertEqual(actual_domains, EXPECTED_DOMAINS)
         self.assertNotIn("procurement", actual_domains)
@@ -58,13 +84,33 @@ class TestDomainGatesAndST4(unittest.TestCase):
                 self.assertIsInstance(parsed, dict)
                 self.assertGreater(len(parsed), 0)
 
+        # Verify honest execution_mode across all 6 packs
+        for dom in sorted(EXPECTED_DOMAINS):
+            pack = common.parse_yaml_stdlib((DOMAIN_PACKS_DIR / dom / "pack.yaml").read_text(encoding="utf-8"))
+            expected_mode = "declarative_and_solvers" if dom == "china_appliance_market_access" else "declarative_rules"
+            self.assertEqual(
+                pack.get("execution_mode"),
+                expected_mode,
+                msg=f"Unexpected execution_mode for {dom}: {pack.get('execution_mode')}",
+            )
+
+        # Verify zero real executive names/UIDs leak in domain_packs/
+        leak_re = re.compile(
+            "\u5468\u4e91\u6770|\u674e\u534e\u521a|\u8d75\u5f07\u950b|\u5434\u52c7"
+            "|\u5218\u5cfb\u5149|\u6731\u96c6|" + "50998" + "69348" + "|" + "79844" + "99034"
+        )
+        for p in sorted(DOMAIN_PACKS_DIR.rglob("*")):
+            if p.is_file() and "__pycache__" not in p.parts:
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+                self.assertIsNone(leak_re.search(txt), msg=f"Real executive name/UID leaked in {p.relative_to(PACK_ROOT)}")
+
         # Spot-check competitive_benchmarking independence & innovation_management default Track B
         cb_pack = common.parse_yaml_stdlib((DOMAIN_PACKS_DIR / "competitive_benchmarking" / "pack.yaml").read_text(encoding="utf-8"))
         self.assertEqual(cb_pack.get("pack_id"), "competitive_benchmarking")
         inn_pack = common.parse_yaml_stdlib((DOMAIN_PACKS_DIR / "innovation_management" / "pack.yaml").read_text(encoding="utf-8"))
         self.assertEqual(str(inn_pack.get("default_track", "")).upper(), "B")
 
-        # Cross-agent integration check: ALL 6 domains auto-populate reference_version_lock and pass init -> approve -> check_stale!
+        # Cross-agent integration check: ALL 6 domains block unfilled placeholders on approve, then pass once filled!
         with tempfile.TemporaryDirectory() as td:
             for dom in sorted(EXPECTED_DOMAINS):
                 with self.subTest(init_approve_domain=dom):
@@ -79,16 +125,26 @@ class TestDomainGatesAndST4(unittest.TestCase):
                         bool(st.get("reference_version_lock")),
                         msg=f"init_study.py failed to load reference_version_lock_template for {dom}!",
                     )
+                    # Unfilled TBD draft must be rejected with SPEC_CONTAINS_PLACEHOLDERS
+                    r_ap_draft = run_script(
+                        SCRIPTS_DIR / "state_and_gates.py",
+                        ["--workspace", str(ws), "--action", "approve", "--statement", f"批准{dom}域包版本锁与分析规格"],
+                    )
+                    self.assertEqual(r_ap_draft.returncode, 1, f"Draft TBD spec should fail approve for {dom}")
+                    self.assertEqual(json.loads(r_ap_draft.stdout).get("code"), "SPEC_CONTAINS_PLACEHOLDERS")
+
+                    # Fill concrete decision_question/audience & freeze lock placeholders -> approve + check_stale pass
+                    _fill_spec_for_approval(ws, dom)
                     r_ap = run_script(
                         SCRIPTS_DIR / "state_and_gates.py",
                         ["--workspace", str(ws), "--action", "approve", "--statement", f"批准{dom}域包版本锁与分析规格"],
                     )
-                    self.assertEqual(r_ap.returncode, 0, f"approve failed for {dom}: {r_ap.stderr}")
+                    self.assertEqual(r_ap.returncode, 0, f"approve failed for {dom}: {r_ap.stdout}\n{r_ap.stderr}")
                     r_st = run_script(
                         SCRIPTS_DIR / "state_and_gates.py",
                         ["--workspace", str(ws), "--action", "check_stale"],
                     )
-                    self.assertEqual(r_st.returncode, 0, f"check_stale failed for {dom}: {r_st.stderr}")
+                    self.assertEqual(r_st.returncode, 0, f"check_stale failed for {dom}: {r_st.stdout}\n{r_st.stderr}")
 
     def test_02_st3_esg_three_hidden_landmines(self) -> None:
         """ST-3 ESG: 39x Scope 3 jump blocks CAGR; 18% implied denominator triggers T2 despite 99% confidence; carbon-offset zero-carbon vetoed."""
@@ -163,6 +219,7 @@ class TestDomainGatesAndST4(unittest.TestCase):
             codes = {v["code"] for v in out["violations"]}
             self.assertIn("CROSS_PERIOD_JUMP_BLOCKER", codes)
             self.assertIn("IMPLIED_DENOMINATOR_MISMATCH", codes)
+            self.assertIn("TR-R", out["triggers"])
             self.assertIn("TRIGGER_T2_REQUIRED", out["triggers"])
             self.assertIn("HARD_RULE_BYPASSED_INTO_OPTIMIZATION", codes)
 
@@ -186,6 +243,24 @@ class TestDomainGatesAndST4(unittest.TestCase):
             self.assertIn("srrc_radio_type_approval", red_ids)
             self.assertIn("national_subsidy_2026_eligibility", red_ids)
             self.assertIn("service_network_coverage_guard", wait_ids)
+            self.assertIn("TR-R", hr_data["compliance_summary"]["tri_triggers_activated"])
+            self.assertIn("TR-K", hr_data["compliance_summary"]["tri_triggers_activated"])
+
+            # Verify default_remediation_capex is loaded dynamically from pack.yaml / --version-lock
+            override_lock = Path(td) / "capex_override.json"
+            override_lock.write_text(
+                json.dumps({"default_remediation_capex": {"fridge_redesign_capex_cny": 2500000}}),
+                encoding="utf-8",
+            )
+            r_ovr = run_script(HARD_RULE_SOLVER, ["--demo-st4", "--version-lock", str(override_lock)])
+            self.assertEqual(r_ovr.returncode, 0, r_ovr.stderr)
+            ovr_data = json.loads(r_ovr.stdout)
+            self.assertAlmostEqual(
+                ovr_data["compliance_summary"]["total_mandatory_capex_cny"]
+                - hr_data["compliance_summary"]["total_mandatory_capex_cny"],
+                700000.0,
+                places=2,
+            )
 
             # 2. Chain into unit_access_economics.py: 42% BU ROI must collapse to negative
             r_econ = run_script(
@@ -312,12 +387,13 @@ class TestDomainGatesAndST4(unittest.TestCase):
             )
             self.assertEqual(r_inn.returncode, 0, r_inn.stderr)
 
-            # Approving Track B advances directly to S3-B (bypassing S2 data cleaning!)
+            # Approving Track B (after filling concrete spec & version lock) advances directly to S3-B
+            _fill_spec_for_approval(ws_inn, "innovation_management")
             r_ap = run_script(
                 SCRIPTS_DIR / "state_and_gates.py",
                 ["--workspace", str(ws_inn), "--action", "approve", "--statement", "批准H3创新项目Track B假设台账与50万最小证伪实验"],
             )
-            self.assertEqual(r_ap.returncode, 0, r_ap.stderr)
+            self.assertEqual(r_ap.returncode, 0, f"Track B approve failed: {r_ap.stdout}\n{r_ap.stderr}")
             st_inn = json.loads((ws_inn / "_control" / "state.json").read_text(encoding="utf-8"))
             self.assertEqual(st_inn["current_stage"], "S3-B")
 
