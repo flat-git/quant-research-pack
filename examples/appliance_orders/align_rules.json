@@ -1,0 +1,44 @@
+{
+  "bridge_id": "appliance_orders_q1_2026",
+  "pk": ["order_id"],
+  "join_cardinality": "1:1",
+  "value_col_raw": "gross_amount",
+  "value_col_aligned": "net_paid_amount",
+  "value_tolerance": "0.01",
+  "exclude_filters": [
+    {
+      "column": "channel",
+      "op": "==",
+      "value": "internal_test"
+    }
+  ],
+  "mask_reversals": {
+    "enabled": true,
+    "column": "gross_amount",
+    "lt_zero": true,
+    "status_col": "order_status",
+    "status_values": ["refunded", "cancelled"]
+  },
+  "dedup": {
+    "enabled": true,
+    "keep": "first"
+  },
+  "crosswalk": [
+    {
+      "column": "raw_sku",
+      "target_column": "canonical_sku",
+      "mapping": {
+        "RF500-JD": "RF500-L1",
+        "RF500-TM": "RF500-L1",
+        "RF500-OF": "RF500-L1",
+        "WM10-JD": "WM10-L1",
+        "WM10-TM": "WM10-L1",
+        "WM10-OF": "WM10-L1",
+        "AC15-JD": "AC15-L1",
+        "AC15-TM": "AC15-L1",
+        "AC15-OF": "AC15-L1"
+      }
+    }
+  ],
+  "coupon_subsidy_cols": ["coupon_discount", "gov_subsidy"]
+}

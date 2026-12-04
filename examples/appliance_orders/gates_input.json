@@ -1,0 +1,111 @@
+{
+  "required_columns": [
+    "order_id",
+    "order_date",
+    "channel",
+    "canonical_sku",
+    "gross_amount",
+    "net_paid_amount"
+  ],
+  "pk_columns": [
+    "order_id"
+  ],
+  "missing_check_columns": [
+    "order_id",
+    "order_date",
+    "canonical_sku",
+    "net_paid_amount"
+  ],
+  "max_null_rate": 0.05,
+  "missing_checks": [
+    {
+      "field": "gov_subsidy",
+      "not_found_filled_as_zero": false,
+      "observed_null_rate": 0.0,
+      "max_null_rate": 0.05
+    }
+  ],
+  "coverage_checks": [
+    {
+      "metric": "q1_staged_valid_coverage",
+      "coverage_ratio": 0.96,
+      "min_coverage": 0.85,
+      "claims_crn_or_hhi": false
+    }
+  ],
+  "ratio_checks": [
+    {
+      "metric": "refund_rate",
+      "denominator": 44
+    },
+    {
+      "metric": "gov_subsidy_share",
+      "denominator": 188460
+    }
+  ],
+  "period_series": [
+    {
+      "metric": "monthly_net_paid",
+      "period": "2026-01",
+      "value": 50903.8
+    },
+    {
+      "metric": "monthly_net_paid",
+      "period": "2026-02",
+      "value": 49526.15
+    },
+    {
+      "metric": "monthly_net_paid",
+      "period": "2026-03",
+      "value": 53877.95
+    }
+  ],
+  "claims": [
+    {
+      "id": "CLM-01",
+      "evidence_grades": [
+        "A",
+        "B"
+      ],
+      "operating_level": "E3",
+      "conclusion_status": "holds"
+    }
+  ],
+  "hard_rules": [
+    {
+      "id": "HR-CCC-REQUIRED",
+      "field": "ccc_certified",
+      "op": "==",
+      "threshold": true
+    },
+    {
+      "id": "HR-TIER1-SUBSIDY",
+      "field": "energy_tier",
+      "op": "<=",
+      "threshold": 1
+    }
+  ],
+  "candidates": [
+    {
+      "id": "RF500-L1",
+      "ccc_certified": true,
+      "energy_tier": 1
+    },
+    {
+      "id": "WM10-L1",
+      "ccc_certified": true,
+      "energy_tier": 1
+    }
+  ],
+  "selected_candidates": [
+    "RF500-L1",
+    "WM10-L1"
+  ],
+  "claims_human_audit": false,
+  "scan_report_pii": true,
+  "requested_methods": [
+    "conservation_bridge",
+    "multi_scope_descriptive"
+  ],
+  "require_conservation_bridge": true
+}

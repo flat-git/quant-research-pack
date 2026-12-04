@@ -1,0 +1,11 @@
+categories:
+  gov_subsidy_order:
+    patterns:
+      - "以旧换新|国补(?!作废)|一级能效补贴"
+    exclude_patterns:
+      - "内部测试|测试单"
+  smart_premium:
+    patterns:
+      - "零嵌|变频|洗烘一体|智能(?!测试)"
+    exclude_patterns:
+      - "配件|延保"

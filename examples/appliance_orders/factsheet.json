@@ -1,0 +1,298 @@
+{
+  "metrics": {
+    "raw_staged_rows": {
+      "value": 48,
+      "display": "48"
+    },
+    "quarantined_rows": {
+      "value": 2,
+      "display": "2"
+    },
+    "aligned_order_count": {
+      "value": 40,
+      "display": "40"
+    },
+    "gross_aligned_total": {
+      "value": 188460.0,
+      "format": "cny"
+    },
+    "net_paid_total": {
+      "value": 154307.9,
+      "format": "cny"
+    },
+    "gov_subsidy_total": {
+      "value": 24752.1,
+      "format": "cny"
+    },
+    "coupon_total": {
+      "value": 9400.0,
+      "format": "cny"
+    },
+    "reversals_total": {
+      "value": -17496.0,
+      "format": "cny"
+    },
+    "refund_rate": {
+      "value": 0.0909,
+      "format": "pct1"
+    },
+    "subsidy_share": {
+      "value": 0.1313,
+      "format": "pct1"
+    },
+    "rf500_net_paid": {
+      "value": 82520.55,
+      "format": "cny"
+    },
+    "rf500_orders": {
+      "value": 17,
+      "display": "17"
+    },
+    "wm10_net_paid": {
+      "value": 39029.65,
+      "format": "cny"
+    },
+    "ac15_net_paid": {
+      "value": 32757.7,
+      "format": "cny"
+    },
+    "sample_n_eff": {
+      "value": 40,
+      "display": "40"
+    },
+    "weakest_evidence_grade": {
+      "value": "B",
+      "display": "B"
+    },
+    "hard_rule_status": {
+      "value": "PASS",
+      "display": "PASS"
+    }
+  },
+  "entity_registry": {
+    "sku_rf500": {
+      "name": "RF500-L1 零嵌冰箱",
+      "aliases": [
+        "RF500-L1"
+      ],
+      "attrs": {
+        "role": "制冷产线主推机型",
+        "segment": "新一级能效"
+      },
+      "exclusive_conflict_terms": [
+        "洗涤产线",
+        "空调产线",
+        "旧三级能效"
+      ]
+    },
+    "sku_wm10": {
+      "name": "WM10-L1 洗烘一体机",
+      "aliases": [
+        "WM10-L1"
+      ],
+      "attrs": {
+        "role": "洗涤产线主力机型",
+        "segment": "一级能效"
+      },
+      "exclusive_conflict_terms": [
+        "制冷产线",
+        "空调产线"
+      ]
+    },
+    "sku_ac15": {
+      "name": "AC15-L1 变频空调",
+      "aliases": [
+        "AC15-L1"
+      ],
+      "attrs": {
+        "role": "空调产线主力机型",
+        "segment": "新一级能效"
+      },
+      "exclusive_conflict_terms": [
+        "制冷产线",
+        "洗涤产线"
+      ]
+    }
+  },
+  "pk_patterns": [
+    "\\bORD-\\d{4}\\b"
+  ],
+  "pk_index": [
+    "ORD-1001",
+    "ORD-1005",
+    "ORD-1018",
+    "ORD-1041"
+  ],
+  "authorized_constants": [
+    "2026",
+    "1",
+    "2",
+    "3",
+    "4",
+    "6",
+    "15"
+  ],
+  "tables": {
+    "exec_summary": {
+      "columns": [
+        "核心指标",
+        "数值",
+        "统计口径"
+      ],
+      "rows": [
+        [
+          "净实付总额",
+          "¥154,307.90",
+          "40 笔去重有效商业单（扣减平台券与国补）"
+        ],
+        [
+          "有效订单毛额",
+          "¥188,460.00",
+          "剔除 2 笔测试单、2 笔重复单与 4 笔退款红冲"
+        ],
+        [
+          "国补折让合计",
+          "¥24,752.10",
+          "占有效订单毛额 13.1%"
+        ],
+        [
+          "平台券折让合计",
+          "¥9,400.00",
+          "各渠道立减券累计"
+        ],
+        [
+          "退款红冲金额",
+          "-¥17,496.00",
+          "4 笔退款，退款率 9.1%"
+        ]
+      ]
+    },
+    "channel_breakdown": {
+      "columns": [
+        "渠道",
+        "有效订单数",
+        "订单毛额",
+        "国补金额",
+        "净实付额"
+      ],
+      "rows": [
+        [
+          "京东自营",
+          "17",
+          "¥79,483.00",
+          "¥11,277.45",
+          "¥63,905.55"
+        ],
+        [
+          "天猫旗舰",
+          "12",
+          "¥56,488.00",
+          "¥7,993.20",
+          "¥45,294.80"
+        ],
+        [
+          "线下专卖",
+          "11",
+          "¥52,489.00",
+          "¥5,481.45",
+          "¥45,107.55"
+        ]
+      ]
+    },
+    "conservation_summary": {
+      "columns": [
+        "核对项目",
+        "行数",
+        "金额变动",
+        "说明"
+      ],
+      "rows": [
+        [
+          "探针隔离坏行",
+          "2",
+          "N/A",
+          "列数错位与截断坏行隔离至 quarantine_rejects"
+        ],
+        [
+          "暂存干净行（staged）",
+          "48",
+          "¥190,960.00",
+          "conservation_bridge.py --raw 基准"
+        ],
+        [
+          "显式剔除测试单与重复单",
+          "4",
+          "¥19,996.00",
+          "2 笔内部测试单 + 2 笔重复主键（ORD-1005 / ORD-1018）"
+        ],
+        [
+          "退款红冲掩码",
+          "4",
+          "-¥17,496.00",
+          "负值退款单（如 ORD-1041）单列追踪"
+        ],
+        [
+          "平台券与国补折让",
+          "0",
+          "¥34,152.10",
+          "平台券 ¥9,400.00 + 国补 ¥24,752.10"
+        ],
+        [
+          "对齐净实付结果（aligned）",
+          "40",
+          "¥154,307.90",
+          "守恒桥未解释残差为 0.00"
+        ]
+      ]
+    }
+  },
+  "charts": {
+    "fig_channel_net": {
+      "type": "bar",
+      "title": "各渠道净实付额分布",
+      "subtitle": "2026 Q1 有效去重商业订单（剔除测试单与退款）",
+      "unit": "元",
+      "labels": [
+        "京东自营",
+        "天猫旗舰",
+        "线下专卖"
+      ],
+      "values": [
+        63905.55,
+        45294.8,
+        45107.55
+      ],
+      "highlight": [
+        "京东自营"
+      ]
+    },
+    "fig_price_bridge": {
+      "type": "bridge",
+      "title": "有效订单毛额到消费者净实付价桥",
+      "subtitle": "2026 Q1 40 笔对齐订单",
+      "unit": "元",
+      "steps": [
+        {
+          "label": "有效毛额",
+          "value": 188460.0,
+          "kind": "total"
+        },
+        {
+          "label": "平台券",
+          "value": -9400.0,
+          "kind": "delta"
+        },
+        {
+          "label": "国补折让",
+          "value": -24752.1,
+          "kind": "delta"
+        },
+        {
+          "label": "净实付额",
+          "value": 154307.9,
+          "kind": "total"
+        }
+      ]
+    }
+  }
+}

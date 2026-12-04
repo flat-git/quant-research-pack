@@ -1,83 +1,76 @@
 ---
 name: research-interviewer
 description: >
-  定量研究专用人机协同访谈与决策拷问 Skill。融合 grill-me 依赖决策树 Frontier 推进、先查证后发问、
-  自带推荐答案与 /speckit.clarify 每答即时落盘机制；内置 Tri-Trigger 人工门禁路由、标准 6 节点与危机
-  2-Gate Fast-Track、双模提问适配器及 Buçinca CFF 反顺从协议。适用于 S0 决策立项、S1 口径定界、
-  S2 灰区批裁、S3 Pilot 止损审批与 S5 Pre-mortem 签发。
+  定量研究开题澄清、异常灰区批裁与高风险压力检视技能。Use when 用户提出模糊的研究问题、需要结合探针事实快速敲定分析口径/版本锁/受众边界、批量裁决清洗对齐灰区样本、或在重要决策前做反证压力测试；Do NOT use for 普通闲聊、无分析任务的常识问答或用户已给出完整冻结规格的纯代码执行。
 ---
 
-# Research Interviewer · 定量研究苏格拉底访谈与门禁交互
+# Research Interviewer · 定量研究澄清访谈与门禁交互
 
-> **核心原则（公理 A2）**：人类深度注意力是全系统最稀缺的资源。**凡代码、探针或公开标准文件能直接查证的事实，严禁向人类提问**；仅在 `信息价值 > 打扰成本` 或触及不可逆法定/资本红线时介入，且绝不通过顺从迎合制造虚假共识。
+> **定位**：在脚本探针完成后，用最少轮次帮人类明确“机器无法自查”的决策目标、业务口径与风险边界，并在每确认一项后立即落盘 `_control/study_spec.yaml`。（设计思路吸收了决策树依赖收敛、即时规格回写与认知强制函数等公开人机交互方法。）
 
-## 一、参考规范索引（按需加载）
-1. **Tri-Trigger 路由、Buçinca `Update` CFF 与强立场高管四步反顺从话术**：[cff_and_anti_sycophancy.md](references/cff_and_anti_sycophancy.md)
-2. **6 维定量研究歧义分类表与即答回写契约**：[ambiguity_taxonomy.md](references/ambiguity_taxonomy.md)
+## 一、参考规范（按需加载）
+1. **三类触发器（`TR-U / TR-R / TR-K`）、Buçinca `Update` CFF 与强立场高管四步沟通法**：[cff_and_anti_sycophancy.md](references/cff_and_anti_sycophancy.md)
+2. **六维定量研究歧义分类表与即时回写格式**：[ambiguity_taxonomy.md](references/ambiguity_taxonomy.md)
 
 ---
 
-## 二、`grill-me` + `/speckit.clarify` 五条交互铁律
+## 二、五条交互约定
 
-1. **先查证、后发问（Probe-Before-Ask）**：
-   - 在 G1 及之后所有发问前，必须先跑 `eda_probe_v2.py` 摸清行数、编码、残月、主体覆盖、偏度与 $N_{\text{eff}}$，或先读取 `domain_packs/<domain>/pack.yaml` 的外部强标生效日；**带着事实卡发问，严禁问“你的表里有多少列/时间跨度是多少”这类机器可自查的问题**。
-2. **决策树 Frontier 逐支收敛（Walk the Decision Tree）**：
-   - 按“决策动作 → 受众与边界 → 轨道与档位 → 口径与硬红线 → 止损阈值”的依赖顺序逐层解开歧义；每解决一个上游分支，立即剪枝掉不再相关的下游问题（YAGNI）。
-3. **每题必带推荐答案（Recommended Answer）**：
-   - 严禁抛开放式空题把思考负担甩给用户。除高风险 CFF 节点（G4）外，每道题必须给出 `2–4` 个互斥具体选项，将**推荐选项置于首位并标注 `(推荐)`**，附 1 句数据/领域理由说明为何推荐。
-4. **每轮低负荷 + 严格题数上限**：
-   - G0 默认 **每轮只问 1 题、总计 ≤3–5 题**；G1 探针后总计 **≤4 题**；G2 灰区裁决按业务权重降序锁死 **Top ≤10 批量一屏确认**；绝不发 15 题长问卷。
-5. **每答即时落盘（Immediate Writeback，吸收 `/speckit.clarify`）**：
-   - 人类每确认一个答案，**当回合立刻回写 `_control/study_spec.yaml`（或 `02_mappings/exceptions_and_overrides.csv` / `_control/abandoned_and_decisions.md`）**，再发下一题。既防多轮遗忘漂移，也防豆包工作/扣子空间 1 小时容器回收导致访谈成果丢失。
+1. **先查探针，后发问**：在提出口径问题前，必须先跑 `eda_probe_v2.py` 查明行数、编码、残月、重复主键、偏度与 $N_{\text{eff}}$，或读取对应 `domain_packs/<domain>/pack.yaml` 的版本锁基准；**代码可直接查明的事实不问人**。
+2. **探针后批量收敛，不机械切碎轮次**：按“决策动作 → 受众边界 → 轨道与档位 → 关键口径与止损线”的依赖顺序剪枝后，在 **G0+G1 合并批卡**中一次抛出 **≤4 题**（Mode A 原生交互卡片可单屏一次提交，不强限每轮只问 1 题）。
+3. **非压力节点每题自带推荐选项**：除 G4 压力检视外，每题给 `2–4` 个互斥具体选项，将推荐项放首位并标 `(推荐)`，附 1 句基于探针或领域标准的理由。
+4. **答完即落盘**：每收到一轮答复，当回合立即回写 `_control/study_spec.yaml`（或 `02_mappings/exceptions_and_overrides.csv` / `_control/abandoned_and_decisions.md`），防止上下文压缩或非持久云沙箱回收丢失决策记录。
+5. **诚实转述审批原话**：调用 `state_and_gates.py --action approve --statement "<人类原话>"` 时，必须原样转述人类给出的实质确认语句（敷衍词清单定义于 `scripts/constants.py`），**禁止 Agent 代填或改写**。
 
 ---
 
-## 三、标准 6 节点交互矩阵 vs 危机/轻量 `2-Gate Fast-Track`
+## 三、标准交互节点 vs `2-Gate Fast-Track`
 
-### 3.1 标准 6 节点（适用 `urgency: normal` 且 `tier: T2 / T3`）
+### 3.1 标准模式（适用 `urgency: normal` 且 `tier: T2 / T3`）
 
-| 节点 | 阶段 | 触发器 | 核心机制与发问重点 | 认知负荷硬预算 | 落盘目标 |
+| 节点 | 阶段 | 可能触发的停机类型 | 核心交互内容 | 负荷上限 | 落盘目标 |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| **G0 · `Decision-Grill`** | S0 | T2 | `grill-me` Frontier + YAGNI：锁决策动作、受众边界（防末期删节）、错判代价、Track A/B 与档位 | 每轮 1 题，总计 **≤3–5 题** | `_control/study_spec.yaml` |
-| **G1 · `Hypothesis & Scope Grill`** | S1 | T1+T2 | 先贴 `eda_probe_v2.py` 事实卡 + 外部版本锁预警，再按 6 维歧义表扫盲核心口径与 `acquisition_scope` | 总计 **≤4 题**，每答即时回写 | `_control/study_spec.yaml` |
-| **G2 · `Exception-Triage`** | S2 | T1 | 置信度分级 + Pareto 排序（如 Top 10 家电马甲机、反讽抽检灰区），支持一键采纳推荐+局部覆写 | 单批 **Top ≤10**，一屏批裁 | `exceptions_and_overrides` |
-| **G3 · `Kill-Gate Review`** | S3 | T2+T3 | 呈交 Pilot《能支撑/有限支撑/淘汰》清单或 Track B `Kill Criteria`；跑 `state_and_gates.py --action approve` 拦截敷衍词 | **1 页决策卡**（≤3 核心取舍） | `study_spec.yaml` 冻结 + 日志 |
-| **G4 · `Pre-mortem / ACH`** | S5 | T3 | **Buçinca `Update` CFF（禁一键同意）** + Steelman 反证：专攻 Top 2–3 承重假设与“6 个月后失败的 3 大死因” | 仅攻 **Top 2–3 承重假设** | `abandoned_and_decisions.md` |
-| **G5 · `Decision Sign-off`** | S5 | T2 | 必先贴出 `verify_factsheet_v2.py` 新鲜全绿 `audit_report.json` 回执 + 1 页执行摘要，确认行动项与监测阈值 | **1 轮签核**（底表按需折叠） | 日志 + `05_delivery/archive/` |
+| **G0+G1 · 合并立项与口径澄清** | S0–S1 | `TR-R` + `TR-U` | 先贴 `eda_probe_v2.py` 事实卡与版本锁提示，再以**单张批量卡**一次确认决策动作、受众边界、轨道/档位、核心口径与 `acquisition_scope` | **单轮批卡 ≤4 题** | `_control/study_spec.yaml` |
+| **G2 · 灰区批量裁决** | S2 | `TR-U` | 将实体/马甲归并或规则抽检中的低置信度灰区按金额/体量降序排为 **Pareto Top ≤10**，支持一键采纳推荐+局部覆写 | **单批 ≤10 条** | `exceptions_and_overrides` |
+| **G3 · Pilot 淘汰与方案冻结** | S3 | `TR-R` + `TR-K` | 呈交《能支撑/有限支撑/淘汰》清单或 Track B `Kill Criteria`；收到人类实质确认后调用 `--action approve --statement "<人类原话>"` 冻结 `spec_sha256` | **1 页决策卡（≤3 项取舍）** | `study_spec.yaml` 冻结 + 日志 |
+| **G4 · 压力检视与反证（按需）** | S5 | `TR-K` / `TR-R` | **仅在 `T3` 档位或命中 `TR-R` 时触发**：采用 Buçinca `Update` CFF（不给一键同意），先请人确认初判再呈现 Top 2–3 承重假设的反证与 Pre-mortem | **仅攻 Top 2–3 假设** | `abandoned_and_decisions.md` |
+| **G5 · 终稿签发** | S5 | `TR-R` | 贴出 `verify_factsheet_v2.py` 新鲜全绿 `audit_report.json` 回执 + 1 页执行摘要，记录最终签发意见与监测哨兵（**不再重复调用 `approve`**） | **1 轮签核** | `abandoned_and_decisions.md` |
 
 ### 3.2 危机 / 轻量 `2-Gate Fast-Track`（当 `urgency: crisis` 或 `tier: T1` 自动启用）
-避免在 2 小时突发舆情危机或轻量单表诊断中走 6 轮官僚访谈，自动折叠为 **≤2 轮交互**：
-- **Fast-Gate 1（探针后合并定界，≤3 题一次问清）**：先跑 `eda_probe_v2.py`，在一张卡片内合并确认：① 行动目标与受众边界；② 关键混杂掩码/口径与版本锁；③ 危机定级或止损红线。答毕立即回写 `_control/study_spec.yaml` 并执行 `approve`。
-- **Fast-Gate 2（新鲜回执 + 1 页行动卡签发）**：贴出 `verify_factsheet_v2.py` 新鲜 `exit 0` 回执与 1 页管理层行动卡完成签核。
-- **硬底线不打折**：Fast-Track 绝不削弱 **Trigger 2 熔断权**——一旦触及橙/红级危机定级、CCC/SRRC/新国标法定违禁、反漂绿一票否决或隐含分母偏差 >5%，必须立即停机请人类拍板。
+将标准节点压缩为 **≤2 轮主交互**，同时明确以下 3 处边界：
+- **Fast-Gate 1（探针后合并定界，≤3 题）**：先跑 `eda_probe_v2.py`，在一张卡片内一次确认行动目标/受众、关键混杂掩码与版本锁、止损或危机阈值，即时回写 `_control/study_spec.yaml`。
+- **Fast-Gate 2（新鲜回执 + 1 页行动卡签发）**：贴出 `verify_factsheet_v2.py` 新鲜 `exit 0` 回执与 1 页行动卡，记录人类签发结论至 `_control/abandoned_and_decisions.md`。
+- **三处边界约定**：
+  1. **T1 灰区处理（`TR-U`）**：若 S2 对齐出现高权重灰区（如高金额 SKU 马甲冲突），≤5 条并入 Fast-Gate 1 确认，或补开 1 轮极简 G2 批裁，不因 Fast-Track 静默放过；
+  2. **单次冻结时机**：若跳过复杂 S3 Pilot，可在 Fast-Gate 1 后立即执行一次 `state_and_gates.py --action approve --statement "<人类原话>"` 冻结；若仍有 S3 Pilot 淘汰导致口径变更，则延至 S3 完成后执行单次冻结，全流程不反复重冻；
+  3. **G5 签发不重复 `approve`**：Fast-Gate 2 仅追加签发记录至 `_control/abandoned_and_decisions.md` 并留存 `audit_report.json`，不再调用 `approve` 重算 `spec_sha256`；且 **`TR-R` 熔断权不打折**（橙红危机、法定违禁或隐含分母偏差 >5% 仍须暂停等人工拍板）。
 
 ---
 
-## 四、双模提问适配器（跨宿主零报错降级）
+## 四、双模提问适配器
 
-根据当前宿主能力自动选择提问渲染模式，保证同一套访谈协议在强 UI 宿主与纯文本终端中完全等价：
-
-- **Mode A · 原生交互卡片模式**（Claude Code `AskUserQuestion`、Antigravity `ask_question`、WorkBuddy / 扣子空间规划确认卡）：
-  - 直接调用宿主原生结构化多选/单选卡片，将推荐选项放第 1 项并标 `(推荐)`，题干附探针事实依据。
-- **Mode B · 极简标准文本卡模式**（豆包工作纯对话窗、Codex CLI、任意纯文本终端兜底）：
-  - 统一按下方固定模板输出，人类只需回复编号（如 `1A，并补充限定华东三省`），严禁含糊散文追问：
+按宿主能力选择渲染形式，保证交互结构一致、回写字段相同：
+- **Mode A（原生交互卡）**：支持多选/批卡的宿主（如 Claude Code `AskUserQuestion`、桌面端规划卡）直接一次呈交 ≤4 题批量卡，推荐项置顶标 `(推荐)`。
+- **Mode B（纯文本兜底卡）**：纯对话或终端宿主统一按以下精简格式输出，人类可一次回复如 `1A 2A 3B（补充仅看华东）`：
 
 ```markdown
-### [G1 · 2/4] 确认主趋势统计面板口径（回写：`study_spec.yaml -> scopes.primary_panel`）
-- **探针事实**：`eda_probe_v2.py` 检出全量 34 个主体中，26 个主体在完整 10 个月活跃度 ≥80%（占总记录 92.2%），另有 8 个主体为中途新增或停更。
-- **待裁选项**：
-  - **A（推荐）**：以 26 人核心平衡面板为主口径，全量/纯净/去脉冲三口径作为稳健性对照表并列展示（避免中途新增主体扭曲趋势）。
-  - **B**：直接以 34 人全量为主口径，仅在附录标注非平衡风险。
-  - **C**：自定义活跃阈值（请注明具体比例与主体清单）。
-- **如何回复**：请回复 `A` / `B` / `C` 及任何需记录的业务例外（答复后即时落盘，不含实质口径的“好的/继续”无法通过门禁审批）。
+### [G0+G1 批卡] 探针后范围与口径确认（答复后即时回写 `_control/study_spec.yaml`）
+- **探针事实**：`eda_probe_v2.py` 检出有效行 48 行、隔离坏行 2 行、重复主键 2 处、退款负值 3 笔，跨 2026-01 至 2026-03。
+1. **决策动作与受众**（`decision_question / audience`）：
+   - **A（推荐）**：评估 Q1 扣除国补与退款后的真实净实付毛利，供渠道评审组定 Q2 折让上限。
+   - **B**：仅做全渠道销售流水汇总，不做毛利与折让测算。
+2. **主口径与退款处理**（`metrics / align_rules`）：
+   - **A（推荐）**：以去重并剥离测试单与退款后的净实付额为主口径，同时在守恒桥列明退款与国补总额。
+   - **B**：仅按原始毛成交额汇总，不拆国补与退款。
+- **请回复**：如 `1A 2A，补充确认采用 2026 国补仅限一级口径`（需含具体口径，勿仅回“好的/继续”）。
 ```
 
 ---
 
-## 五、防敷衍审批执行口径
+## 五、审批命令模板
 
-在 G3 方案冻结与 G5 终稿签发时，调用：
+仅在方案冻结节点（G3 或 Fast-Gate 1 单次冻结）运行：
 ```bash
-python3 scripts/state_and_gates.py --workspace <dir> --action approve
+python3 scripts/state_and_gates.py --workspace <dir> --action approve --statement "<原样转述人类确认的实质内容>" [--approver <name>]
 ```
-若用户仅回复 `继续 / 好的 / 是 / 可以 / ok / yes / continue / go`，脚本强制 `exit 1` 拦截。此时访谈官应温和但坚定地引导用户补齐 1 句实质确认（例如：“请用一句话明确：确认淘汰 X 方法、锁定 Y 口径并接受 Z 边界，我随即写入冻结哈希”）。
+若审批词命中 `scripts/constants.py` 的敷衍词清单，或 `_control/study_spec.yaml` 仍含 `TBD` / 未替换日期占位符，脚本返回 `exit 1`；此时引导用户补齐具体口径后再落盘并重跑。
