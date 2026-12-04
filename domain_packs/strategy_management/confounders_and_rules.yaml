@@ -31,36 +31,36 @@ mandatory_confounders:
 binary_hard_rules:
   - rule_id: fast_three_layer_isolation_guard
     verdict_on_fail: "FAIL"
-    trigger: "T2"
+    trigger: "TR-R"
     non_compensatory: true
-    description: "战略与经营模型必须严格遵守 FAST 三层隔离（Inputs / Calculations / Outputs），禁止在计算公式中写死未声明硬编码常数"
+    description: "战略与经营模型必须遵守 FAST 三层隔离（Inputs / Calculations / Outputs），禁止在计算公式中写死未声明硬编码常数"
     condition: "hardcoded_magic_number_in_calc_layer == true"
     action_on_fail: "退回重构参数表并将全部假设显式抽离至 Inputs 层"
   - rule_id: three_statement_identity_conservation
     verdict_on_fail: "FAIL"
-    trigger: "T2"
+    trigger: "TR-R"
     non_compensatory: true
     description: "财务预测与历史底稿必须满足资产 = 负债 + 所有者权益及 PVM 桥加总守恒（容差 <= 0.01）"
     condition: "abs(assets - (liabilities + equity)) > 0.01 OR abs(pvm_sum - delta_revenue) > 0.01"
     action_on_fail: "阻断交付并返工核查配平项"
   - rule_id: non_positive_denominator_ratio_ban
     verdict_on_fail: "FAIL"
-    trigger: "T2"
+    trigger: "TR-R"
     non_compensatory: true
     description: "投入资本、净利润或基期收入 <= 0 时禁止输出 ROIC、FCF 转化率或同比增长率"
     condition: "denominator <= 0 AND ratio_output_present == true"
     action_on_fail: "改为标注 not_applicable 并展示绝对额变动"
   - rule_id: algorithm_forbids_strategic_value_weights
     verdict_on_fail: "FAIL"
-    trigger: "T2"
+    trigger: "TR-R"
     non_compensatory: true
-    description: "严禁 AI 或算法替人类设定企业战略目标函数权重（如规模增速 vs 利润率 vs 现金流权重），必须经 T2 人类签发"
+    description: "禁止 AI 或算法替人类设定企业战略目标函数权重（如规模增速 vs 利润率 vs 现金流权重），必须经 TR-R 人类签发"
     condition: "strategic_objective_weights_human_signed == false AND composite_priority_ranking_claimed == true"
     action_on_fail: "暂停并呈交多目标帕累托权衡表由决策层拍板"
   - rule_id: low_n_m_audit_switch_guard
     verdict_on_fail: "FAIL"
-    trigger: "T3"
+    trigger: "TR-K"
     non_compensatory: true
-    description: "年度/事业部级低样本 N_eff < 15 严禁滥用 Split-Sample 或 DoWhy 因果推断"
+    description: "年度/事业部级低样本 N_eff < 15 禁止申报 Split-Sample 或 DoWhy 因果推断"
     condition: "n_eff < 15 AND high_n_causal_method_used == true"
     action_on_fail: "切换至确定性 PVM/ROIC 驱动分解与情景压力测试"

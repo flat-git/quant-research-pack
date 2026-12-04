@@ -1,10 +1,11 @@
 pack_id: competitive_benchmarking
 display_name: "竞品与对标分析"
 version: "1.2.0"
+execution_mode: "declarative_rules"
 default_track: A
 default_tier: T3
 fast_track_eligible: false
-description: "面向同行跨企对标、竞争格局核验、经营验证定级与能力矩阵拆解的一等独立域包；立足第一性原理、FAST/IBCS/Hebbia 单元格溯源与数学级反伪精密硬规则，彻底杜绝无分母伪造 CRn/HHI、缺失当零与伪综合总分。"
+description: "面向同行跨企对标、竞争格局核验、经营验证定级与能力矩阵拆解的声明式独立域包；立足第一性原理、FAST/IBCS/Hebbia 单元格溯源与数学级反伪精密规则，防止无分母伪造 CRn/HHI、缺失当零与伪综合总分。"
 
 framework_anchors:
   - "Peer_Group_Boundary_And_Competition_Type_Taxonomy"
@@ -123,16 +124,16 @@ low_n_statistical_switch:
     mandatory_claim_label: "non_causal_descriptive"
 
 tri_trigger_thresholds:
-  T1_uncertainty:
+  TR_U_uncertainty:
     unmapped_segment_disclosure_review: true
     scanned_pdf_manual_transcription_required: true
     pareto_human_triage_max: 10
-  T2_materiality_accountability:
+  TR_R_regulatory_materiality:
     peer_group_scope_signoff: true
     accounting_reconciliation_basis_signoff: true
     competitive_positioning_axes_signoff: true
     ignore_ai_confidence: true
-  T3_kill_anti_bias:
+  TR_K_kill_anti_bias:
     weakest_evidence_below_b_downgrade_holds: true
     reversal_signal_required_per_judgement: true
     ach_counter_evidence_required: true

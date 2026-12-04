@@ -6,7 +6,7 @@ mandatory_confounders:
     name: "奥维云网 (AVC) 与 GfK 中怡康监测口径断层"
     risk: "AVC 偏重线上电商与下沉快报，GfK 偏重传统线下百强 POS，且抖音直播、拼多多百亿补贴与精装工程存在监测盲区，直接混拼必然失真"
     detection_signal: "同品类同季度 AVC 与 GfK 规模或均价差异 > 15%"
-    treatment: "按渠道分层建账，显式标注各渠道覆盖率并严守 not_found != 0，触发 T1 复核"
+    treatment: "按渠道分层建账，显式标注各渠道覆盖率并严守 not_found != 0，触发 TR-U 复核"
   - id: channel_clone_sku_multi_code
     name: "渠道型号马甲与一机多码"
     risk: "同一核心硬件在京东/天猫/抖音/线下仅换后缀字母或面板外观并赋多套条码，未归并会导致价带拥挤度失真或销量双倍计数"
@@ -36,14 +36,14 @@ mandatory_confounders:
 binary_hard_rules:
   - rule_id: ccc_mandatory_certification
     verdict_on_fail: "FAIL"
-    trigger: "T2"
+    trigger: "TR-R"
     non_compensatory: true
     description: "列入 CNCA 强制认证目录的家电必须具备覆盖现行及近期切标 EMC/安全标准的有效 CCC 证书"
     remediation_default_capex_cny: 180000
     remediation_default_weeks: 8
   - rule_id: gb_mandatory_energy_standard_transition
     verdict_on_fail: "FAIL"
-    trigger: "T2"
+    trigger: "TR-R"
     non_compensatory: true
     description: "拟上市日期晚于新版强制 GB 能效标准生效日时，必须按新版国标重判能效等级并完成换证，防止旧证撤销停售"
     key_cutoffs:
@@ -54,28 +54,28 @@ binary_hard_rules:
       - "GB 12021.4-2026 (洗衣机): 2027-04-01 实施"
   - rule_id: srrc_radio_type_approval
     verdict_on_fail: "FAIL"
-    trigger: "T2"
+    trigger: "TR-R"
     non_compensatory: true
     description: "智能家电搭载 Wi-Fi、蓝牙及 24GHz/60GHz 毫米波雷达不享微功率豁免，必须取得工信部 SRRC 型号核准 (CMIIT ID)"
     remediation_default_capex_cny: 120000
     remediation_default_weeks: 10
   - rule_id: national_subsidy_2026_eligibility
     verdict_on_fail: "FAIL"
-    trigger: "T2"
+    trigger: "TR-R"
     non_compensatory: true
     description: "2026 国补仅覆盖 6 类核心大家电且锁死新国标 1 级能效/水效（15%/上限 1500 元）；商业计划依赖国补但实测不达标或沿用 2025 旧口径直接一票否决"
   - rule_id: provincial_whitelist_three_consistencies
     verdict_on_fail: "CONDITIONAL_WAIT"
-    trigger: "T2"
+    trigger: "TR-R"
     non_compensatory: true
     description: "参与国补须具备省商务厅白名单资质、签署禁先涨后补承诺并打通三一致数电发票与 SN 核销接口"
   - rule_id: service_network_coverage_guard
     verdict_on_fail: "CONDITIONAL_WAIT"
-    trigger: "T3"
+    trigger: "TR-K"
     non_compensatory: true
     description: "全国全渠道上市须满足地级市 100%、目标重点县城 >=85% 送装一体覆盖，低于 85% 存在电商体验分与物流熔断高风险"
   - rule_id: platform_dsr_circuit_breaker
     verdict_on_fail: "CONDITIONAL_WAIT"
-    trigger: "T3"
+    trigger: "TR-K"
     non_compensatory: true
     description: "30 天纠纷退款率超过 0.8% 或体验分跌破平台红线将触发禁报大促乃至清退"

@@ -1,10 +1,11 @@
 pack_id: esg_sustainability
 display_name: "ESG 与可持续发展"
 version: "1.2.0"
+execution_mode: "declarative_rules"
 default_track: A
 default_tier: T3
 fast_track_eligible: false
-description: "立足 GHG Protocol (Scope 1/2/3)、ISSB IFRS S1/S2、CSRD 双重实质性与 ISSA 5000 鉴证标准构建的 ESG 定量研究域包；强制总量/强度/成熟度三元分离、>3x 扩围跃变阻断 CAGR、>5% 隐含分母错位无视高置信触发 T2，以及反漂绿一票否决硬规则。"
+description: "立足 GHG Protocol (Scope 1/2/3)、ISSB IFRS S1/S2、CSRD 双重实质性与 ISSA 5000 鉴证标准构建的 ESG 声明式定量研究域包；强制总量/强度/成熟度三元分离、>3x 扩围跃变阻断 CAGR、>5% 隐含分母错位无视高置信触发 TR-R，以及反漂绿一票否决规则。"
 
 framework_anchors:
   - "GHG_Protocol_Corporate_And_Scope3_Standard"
@@ -98,10 +99,10 @@ solver_tiers:
     - "climatebert_disclosure_classifier"
 
 tri_trigger_thresholds:
-  T1_uncertainty:
+  TR_U_uncertainty:
     unmapped_scope3_spend_factor_review: true
     pareto_human_triage_max: 10
-  T2_materiality_accountability:
+  TR_R_regulatory_materiality:
     implied_denominator_divergence_halt_pct: 5.0
     cross_period_jump_multiplier_halt: 3.0
     double_materiality_threshold_signoff: true
@@ -109,12 +110,12 @@ tri_trigger_thresholds:
     issa_5000_assurance_scope_signoff: true
     abatement_capex_tradeoff_signoff: true
     ignore_ai_confidence: true
-  T3_kill_anti_bias:
+  TR_K_kill_anti_bias:
     anti_greenwashing_claim_veto: true
     forbid_composite_esg_total_score: true
 
 deliverables:
   - "ISSA 5000 鉴证就绪型 ESG 碳核算与边界重述底稿"
-  - "CSRD/ISSB 双重实质性矩阵（含 T2 人工签发记录）"
+  - "CSRD/ISSB 双重实质性矩阵（含 TR-R 人工签发记录）"
   - "总量 / 强度 / 治理成熟度三元分离对标表（禁伪总分）"
   - "碳价与减碳 CAPEX 财务冲击情景卡"

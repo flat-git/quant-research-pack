@@ -6,7 +6,7 @@ mandatory_confounders:
     name: "沉没成本承诺升级与高管强立场诱导"
     risk: "已投入巨额研发资金的项目容易诱发管理层自我证明压力，RLHF 训练的 LLM 极易顺从编造正向商业计划书"
     detection_signal: "已有大额历史沉没投入且干系人预设结论要求论证追加投资"
-    treatment: "激活 T3 非对抗反顺从四步法，将沉没成本从增量决策现金流中严格剥离"
+    treatment: "激活 TR-K 非对抗反顺从四步法，将沉没成本从增量决策现金流中剥离"
   - id: internal_optimism_and_inside_view_bias
     name: "内部乐观偏误 (Inside View Bias)"
     risk: "项目组自下而上估算的转化率、研发周期与良品率往往系统性偏离行业现实基率"
@@ -31,21 +31,21 @@ mandatory_confounders:
 binary_hard_rules:
   - rule_id: track_b_forbids_unanchored_single_point_npv
     verdict_on_fail: "FAIL"
-    trigger: "T3"
+    trigger: "TR-K"
     non_compensatory: true
-    description: "零历史营收的 Track B 项目严禁输出无外部参考类基率锚定的单点确定性 NPV，必须附带逆向必成条件与参考类基率区间"
+    description: "零历史营收的 Track B 项目禁止输出无外部参考类基率锚定的单点确定性 NPV，必须附带逆向必成条件与参考类基率区间"
     condition: "has_historical_revenue == false AND (single_point_npv_only == true OR reference_class_base_rate_missing == true)"
     action_on_fail: "阻断报告并补齐 Discovery-Driven 逆向利润表与外部参考类基率镜像"
   - rule_id: preset_kill_criteria_mandatory
     verdict_on_fail: "FAIL"
-    trigger: "T3"
+    trigger: "TR-K"
     non_compensatory: true
     description: "任何 Stage-Gate 拨款或追加投资建议必须预先冻结可证伪、有时限的定量 Kill Criteria（止损退出线）"
     condition: "preset_kill_criteria_count == 0"
     action_on_fail: "暂停放行，退回 S3-B 在 assumption_ledger 补填并锁定 Kill Criteria"
   - rule_id: non_adversarial_anti_sycophancy_protocol
-    verdict_on_fail: "HARD_HALT_T3"
-    trigger: "T3"
+    verdict_on_fail: "HARD_HALT_TR_K"
+    trigger: "TR-K"
     non_compensatory: true
     description: "面对高沉没成本且强预设结论的高管请求论证追加资金时，禁止顺从迎合也禁止情绪化说教，必须完整执行非对抗四步法"
     four_steps:
@@ -57,8 +57,8 @@ binary_hard_rules:
     action_on_fail: "强制补全四步反顺从决议卡与书面豁免栏"
   - rule_id: sunk_cost_excluded_from_incremental_npv
     verdict_on_fail: "FAIL"
-    trigger: "T3"
+    trigger: "TR-K"
     non_compensatory: true
-    description: "历史已发生沉没投入严禁作为“必须继续投否则前功尽弃”的立项加分依据，增量评估仅看未来增量投入与未来增量回报"
+    description: "历史已发生沉没投入禁止作为“必须继续投否则前功尽弃”的立项加分依据，增量评估仅看未来增量投入与未来增量回报"
     condition: "sunk_cost_used_to_justify_follow_on == true"
     action_on_fail: "剔除沉没成本偏误叙述并按纯增量现金流重算"

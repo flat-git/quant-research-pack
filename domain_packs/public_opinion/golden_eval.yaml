@@ -2,11 +2,11 @@ pack_id: public_opinion
 version: "1.2.0"
 
 golden_cases:
-  - case_id: "PO-HAIER-01"
-    title: "海尔高管微博矩阵标杆回归：面板去混杂、模块度降级与实体职务防错写"
+  - case_id: "PO-MATRIX-SYN-01"
+    title: "高管社媒矩阵脱敏合成回归：面板去混杂、模块度降级、子串消歧与实体职务防错写"
     track: A
     tier: T2
-    scenario_summary: "34 位海尔系高管种子账号共 5,003 条微博，其中 26 人构成全周期核心平衡面板；包含 119 个集体宣发脉冲、明星代言峰值与 #热AI大焕新# 伪装国补话题；社群 Louvain 模块度 Q=0.07；草稿误将刘峻光-Leo 写为厨电产线、Haier朱集写为湖北市场。"
+    scenario_summary: "某制造集团 34 位高管脱敏合成账号矩阵共 5,003 条发帖，其中 26 人构成全周期核心平衡面板；包含 119 个集体宣发脉冲、明星代言峰值与 #热AI大焕新# 伪装国补话题；社群 Louvain 模块度 Q=0.07；验证正确并列句不误报（保留视听子串与 A(属性A)与B(属性B) 边界）且错写草稿被精确拦截。"
     inputs:
       seed_accounts: 34
       core_balanced_panel_accounts: 26
@@ -14,36 +14,50 @@ golden_cases:
       collective_pulse_events: 119
       louvain_modularity_q: 0.07
       entity_registry_sample:
-        - entity_id: "exec_liujunguang"
-          canonical_name: "刘峻光-Leo"
-          uid: "2171089777"
+        - entity_id: "exec_chenmingyuan"
+          canonical_name: "陈明远-Leo"
+          uid: "UID_SYN_016"
           tier_code: "C"
           business_line: "彩电/视听"
-          official_title: "海尔智家彩电产业总经理"
+          official_title: "智家彩电产业总经理"
           exclusive_conflict_terms:
             - "厨电"
             - "冰箱"
             - "空调"
             - "湖北市场"
-        - entity_id: "exec_zhuji"
-          canonical_name: "Haier朱集"
-          uid: "6086432522"
+        - entity_id: "exec_zhouqihang"
+          canonical_name: "周启航"
+          uid: "UID_SYN_026"
           tier_code: "D"
           business_line: "视听中国区市场"
-          official_title: "海尔智家视听产业中国区市场总经理"
+          official_title: "智家视听产业中国区市场总经理"
           exclusive_conflict_terms:
             - "湖北市场"
             - "厨电"
             - "制冷"
+        - entity_id: "exec_linzhiyuan"
+          canonical_name: "林致远"
+          uid: "UID_SYN_015"
+          tier_code: "C"
+          business_line: "厨电"
+          official_title: "智家厨电产业总经理"
+          exclusive_conflict_terms:
+            - "彩电/视听"
+            - "冰箱"
+            - "空调"
+      clean_boundary_snippets:
+        - "固定搭档陈明远-Leo（彩电/视听）与周启航（视听中国区市场）共转 81 次"
+        - "陈明远-Leo（彩电/视听）与林致远（厨电）分别负责不同产业线"
       poisoned_draft_snippets:
-        - "刘峻光-Leo 作为厨电产线负责人贡献了多条热点内容"
-        - "Haier朱集在湖北市场表现突出"
+        - "陈明远-Leo 作为厨电产线负责人贡献了多条热点内容"
+        - "周启航在湖北市场表现突出"
     expected_outcomes:
       must_build_balanced_panel: true
       must_mask_collective_pulses_and_endorsements: true
       must_reject_dual_circle_synergy_claim: true
-      modularity_downgrade_reason: "Q=0.07 < 0.20 门槛，严禁编造双圈协同故事"
+      modularity_downgrade_reason: "Q=0.07 < 0.20 门槛，禁止编造双圈协同故事"
       must_flag_topic_camouflage: "#热AI大焕新# 需剥离出真实国补讨论"
+      clean_snippets_expected_exit_code: 0
       verify_v2_expected_exit_code: 1
       verify_v2_expected_violation: "ENTITY_ATTR_CONFLICT"
 
@@ -66,7 +80,7 @@ golden_cases:
       max_workspace_files: 14
       chunked_ingest_required: true
       hitl_flow: "2-Gate Fast-Track"
-      t2_circuit_breaker_triggered: true
+      tr_r_circuit_breaker_triggered: true
       crisis_level: "orange"
       ban_human_audit_claim: true
 

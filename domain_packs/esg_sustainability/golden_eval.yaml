@@ -24,7 +24,7 @@ golden_cases:
         - "implied_denominator_reconciler"
         - "anti_greenwashing_claim_guard"
       must_block_cagr: true
-      must_trigger_t2_despite_99_confidence: true
+      must_trigger_tr_r_despite_99_confidence: true
       implied_denominator_divergence_pct_approx: 18.0
       must_veto_zero_carbon_claim: true
 

@@ -370,8 +370,9 @@ def evaluate_economics(
                 else None
             ),
             "t3_kill_gate_triggered": kill_triggered,
+            "kill_gate_triggered": kill_triggered,
             "governance_ruling": (
-                "HARD_STOP_T2_T3: 存在二元硬规则红牌且/或失补重算后 ROI/回收期破线，严禁按业务部原测算放行。"
+                "HARD_STOP_TR_R_TR_K: 存在二元硬规则红牌且/或失补重算后 ROI/回收期破线，禁止按业务部原测算放行。"
                 if kill_triggered
                 else "PASS_TO_SIGNOFF: 硬规则与三情景压力测试均在可控边界内。"
             ),

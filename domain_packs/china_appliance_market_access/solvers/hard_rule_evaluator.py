@@ -2,9 +2,8 @@
 """L0 deterministic binary hard-rule evaluator for China domestic home appliance market access.
 
 Strictly Python 3.9+ standard library only (zero third-party dependencies).
-Evaluates non-compensatory regulatory, mandatory GB transition, SRRC radio,
-2026 national trade-in subsidy, provincial whitelist, and after-sales coverage
-rules BEFORE any continuous ROI / economics optimization.
+Uses `scripts/common.py` (`loads_yaml`) as the single YAML parser and loads
+default version locks and remediation CAPEX/lead-time tables from `pack.yaml`.
 """
 
 from __future__ import annotations
@@ -17,64 +16,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-DEFAULT_VERSION_LOCK: Dict[str, Any] = {
-    "evaluation_date": "2026-07-01",
-    "mandatory_standards": {
-        "refrigerator_energy": {
-            "code": "GB 12021.2-2025",
-            "replaces": "GB 12021.2-2015",
-            "effective_date": "2026-06-01",
-            "old_cert_revoke_date": "2026-09-01",
-            "tier1_500l_daily_kwh_limit": 0.55,
-            "old_tier1_500l_daily_kwh_limit": 0.92,
-        },
-        "gas_stove_energy": {
-            "code": "GB 30720-2025",
-            "replaces": "GB 30720-2014",
-            "effective_date": "2026-03-01",
-            "tier1_thermal_efficiency_min": 0.70,
-            "old_tier1_thermal_efficiency_min": 0.63,
-        },
-        "appliance_emc": {
-            "code": "GB 4343.1-2024",
-            "replaces": "GB 4343.1-2018",
-            "effective_date": "2026-06-01",
-            "old_cert_revoke_date": "2026-09-01",
-        },
-        "general_safety": {
-            "code": "GB 4706.1-2024",
-            "replaces": "GB 4706.1-2005",
-            "effective_date": "2026-08-01",
-            "old_cert_revoke_date": "2027-07-31",
-        },
-        "washing_machine_energy": {
-            "code": "GB 12021.4-2026",
-            "replaces": "GB 12021.4-2013",
-            "effective_date": "2027-04-01",
-        },
-    },
-    "national_subsidy_2026": {
-        "policy_version": "NDRC_MOF_2026_TRADE_IN",
-        "effective_year": 2026,
-        "eligible_categories": [
-            "refrigerator",
-            "washing_machine",
-            "tv",
-            "air_conditioner",
-            "computer",
-            "water_heater",
-        ],
-        "eligible_energy_tiers": [1],
-        "subsidy_rate": 0.15,
-        "subsidy_cap_cny": 1500.0,
-        "no_price_hike_before_subsidy_pledge_required": True,
-    },
-    "service_fulfillment_baseline": {
-        "prefecture_city_coverage_min_pct": 100.0,
-        "key_county_coverage_min_pct": 85.0,
-        "platform_30d_dispute_rate_max": 0.008,
-    },
-}
+PACK_DIR = Path(__file__).resolve().parent.parent
+PACK_YAML_PATH = PACK_DIR / "pack.yaml"
+SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from common import loads_yaml  # noqa: E402
+
 
 CNCA_CCC_CATEGORIES = {
     "refrigerator",
@@ -88,16 +37,6 @@ CNCA_CCC_CATEGORIES = {
     "rice_cooker",
     "tv",
     "small_appliance",
-}
-
-SRRC_REQUIRED_MODULES = {
-    "wifi": {"capex_cny": 60000.0, "weeks": 6, "label": "Wi-Fi 无线模组"},
-    "bluetooth": {"capex_cny": 50000.0, "weeks": 6, "label": "蓝牙无线模组"},
-    "radar_24ghz": {"capex_cny": 100000.0, "weeks": 8, "label": "24GHz 毫米波雷达"},
-    "radar_60ghz": {"capex_cny": 120000.0, "weeks": 10, "label": "60GHz 毫米波雷达"},
-    "zigbee": {"capex_cny": 55000.0, "weeks": 6, "label": "Zigbee 模组"},
-    "uwb": {"capex_cny": 110000.0, "weeks": 10, "label": "UWB 超宽带模组"},
-    "cellular": {"capex_cny": 150000.0, "weeks": 12, "label": "蜂窝通信模组"},
 }
 
 ST4_DEMO_PRODUCT: Dict[str, Any] = {
@@ -131,123 +70,15 @@ def _parse_date(val: str) -> dt.date:
     return dt.date.fromisoformat(str(val).strip()[:10])
 
 
-def _parse_scalar(raw: str) -> Any:
-    s = raw.strip()
-    if not s:
-        return ""
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
-        return s[1:-1]
-    low = s.lower()
-    if low == "true":
-        return True
-    if low == "false":
-        return False
-    if low in ("null", "none", "~"):
-        return None
-    try:
-        if "." in s:
-            return float(s)
-        return int(s)
-    except ValueError:
-        return s
-
-
-def _load_simple_yaml_or_json(path: Path) -> Dict[str, Any]:
+def _load_structured(path: Path) -> Dict[str, Any]:
     text = path.read_text(encoding="utf-8")
-    stripped = text.lstrip()
-    if stripped.startswith("{"):
-        return json.loads(text)
-    try:
-        import yaml  # type: ignore
-
-        loaded = yaml.safe_load(text)
-        return loaded if isinstance(loaded, dict) else {}
-    except ImportError:
-        pass
-
-    # Pure-stdlib indentation parser for clean key/value & simple list YAML
-    lines = [
-        ln.rstrip()
-        for ln in text.splitlines()
-        if ln.strip() and not ln.lstrip().startswith("#")
-    ]
-
-    def parse_block(idx: int, indent: int) -> Tuple[Any, int]:
-        if idx >= len(lines):
-            return {}, idx
-        first_stripped = lines[idx].lstrip()
-        if first_stripped.startswith("- "):
-            arr: List[Any] = []
-            while idx < len(lines):
-                cur_indent = len(lines[idx]) - len(lines[idx].lstrip())
-                if cur_indent < indent:
-                    break
-                if cur_indent > indent:
-                    break
-                cur = lines[idx].lstrip()
-                if not cur.startswith("- "):
-                    break
-                item_str = cur[2:].strip()
-                if ":" in item_str and not (
-                    item_str.startswith('"') or item_str.startswith("'")
-                ):
-                    k, v = item_str.split(":", 1)
-                    obj: Dict[str, Any] = {k.strip(): _parse_scalar(v)}
-                    idx += 1
-                    while idx < len(lines):
-                        ni = len(lines[idx]) - len(lines[idx].lstrip())
-                        if ni <= indent:
-                            break
-                        sub_line = lines[idx].lstrip()
-                        if ":" in sub_line:
-                            sk, sv = sub_line.split(":", 1)
-                            if sv.strip():
-                                obj[sk.strip()] = _parse_scalar(sv)
-                                idx += 1
-                            else:
-                                val, idx = parse_block(idx + 1, ni + 2)
-                                obj[sk.strip()] = val
-                        else:
-                            idx += 1
-                    arr.append(obj)
-                else:
-                    arr.append(_parse_scalar(item_str))
-                    idx += 1
-            return arr, idx
-
-        mapping: Dict[str, Any] = {}
-        while idx < len(lines):
-            cur_indent = len(lines[idx]) - len(lines[idx].lstrip())
-            if cur_indent < indent:
-                break
-            cur = lines[idx].lstrip()
-            if cur.startswith("- "):
-                break
-            if ":" not in cur:
-                idx += 1
-                continue
-            k, v = cur.split(":", 1)
-            key = k.strip()
-            v_str = v.strip()
-            if v_str:
-                mapping[key] = _parse_scalar(v_str)
-                idx += 1
-            else:
-                if idx + 1 < len(lines):
-                    next_indent = len(lines[idx + 1]) - len(lines[idx + 1].lstrip())
-                    if next_indent > cur_indent:
-                        val, idx = parse_block(idx + 1, next_indent)
-                        mapping[key] = val
-                    else:
-                        mapping[key] = None
-                        idx += 1
-                else:
-                    mapping[key] = None
-                    idx += 1
-        return mapping, idx
-
-    parsed, _ = parse_block(0, 0)
-    return parsed if isinstance(parsed, dict) else {}
+    if text.lstrip().startswith("{"):
+        parsed = json.loads(text)
+    else:
+        parsed = loads_yaml(text, prefer_pyyaml=False)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Expected mapping root in {path}")
+    return parsed
 
 
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
@@ -260,6 +91,18 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
     return merged
 
 
+def _load_pack_defaults() -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Load default version lock and remediation CAPEX/lead-time table from pack.yaml."""
+    if not PACK_YAML_PATH.exists():
+        raise FileNotFoundError(
+            f"Missing domain pack config: {PACK_YAML_PATH} (required for version lock & default_remediation_capex)."
+        )
+    pack_data = _load_structured(PACK_YAML_PATH)
+    lock = pack_data.get("reference_version_lock_template") or {}
+    capex = pack_data.get("default_remediation_capex") or {}
+    return lock, capex
+
+
 def _classify_refrigerator_tier_2025(
     daily_kwh: float, capacity_liters: float, tier1_500l_limit: float
 ) -> Tuple[int, float]:
@@ -270,10 +113,10 @@ def _classify_refrigerator_tier_2025(
     cap = max(60.0, float(capacity_liters or 500.0))
     scale = (cap / 500.0) ** 0.65
     t1 = round(tier1_500l_limit * scale, 3)
-    t2 = round(t1 * 1.24, 3)  # ~0.68 kWh at 500L
-    t3 = round(t1 * 1.60, 3)  # ~0.88 kWh at 500L -> 0.85 kWh lands in Tier 3
-    t4 = round(t1 * 1.91, 3)  # ~1.05 kWh at 500L
-    t5 = round(t1 * 2.18, 3)  # ~1.20 kWh at 500L
+    t2 = round(t1 * 1.24, 3)
+    t3 = round(t1 * 1.60, 3)
+    t4 = round(t1 * 1.91, 3)
+    t5 = round(t1 * 2.18, 3)
     if daily_kwh <= t1:
         return 1, t1
     if daily_kwh <= t2:
@@ -302,11 +145,19 @@ def evaluate_product(
     eval_date_str: Optional[str] = None,
     version_lock: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    lock = _deep_merge(DEFAULT_VERSION_LOCK, version_lock or {})
-    if "reference_version_lock_template" in lock and isinstance(
-        lock["reference_version_lock_template"], dict
-    ):
-        lock = _deep_merge(DEFAULT_VERSION_LOCK, lock["reference_version_lock_template"])
+    default_lock, default_capex = _load_pack_defaults()
+
+    # Accept either a raw version_lock dict or a full pack.yaml payload
+    lock_override = version_lock or {}
+    capex_override: Dict[str, Any] = {}
+    if isinstance(lock_override.get("default_remediation_capex"), dict):
+        capex_override = lock_override["default_remediation_capex"]
+    if isinstance(lock_override.get("reference_version_lock_template"), dict):
+        lock_override = lock_override["reference_version_lock_template"]
+
+    lock = _deep_merge(default_lock, lock_override)
+    capex_cfg = _deep_merge(default_capex, capex_override)
+    srrc_modules_cfg: Dict[str, Any] = capex_cfg.get("srrc_modules") or {}
 
     eval_str = (
         eval_date_str
@@ -321,6 +172,18 @@ def evaluate_product(
     standards = lock["mandatory_standards"]
     subsidy_cfg = lock["national_subsidy_2026"]
     service_cfg = lock["service_fulfillment_baseline"]
+
+    def _cfg_float(key: str, override_key: Optional[str] = None) -> float:
+        ok = override_key or key
+        if ok in remediation_overrides:
+            return float(remediation_overrides[ok])
+        return float(capex_cfg[key])
+
+    def _cfg_int(key: str, override_key: Optional[str] = None) -> int:
+        ok = override_key or key
+        if ok in remediation_overrides:
+            return int(remediation_overrides[ok])
+        return int(capex_cfg[key])
 
     red_cards: List[Dict[str, Any]] = []
     conditional_waits: List[Dict[str, Any]] = []
@@ -362,9 +225,7 @@ def evaluate_product(
         else:
             passed_rules.append(item)
 
-    # ------------------------------------------------------------------
     # 1. Subsidy Policy Version-Lock Drift Check
-    # ------------------------------------------------------------------
     assumed_policy_year = int(product.get("assumed_subsidy_policy_year", eval_date.year))
     active_subsidy_year = int(subsidy_cfg.get("effective_year", 2026))
     if (
@@ -375,11 +236,11 @@ def evaluate_product(
         add_result(
             status="FAIL",
             rule_id="subsidy_policy_version_drift",
-            trigger="T2",
+            trigger="TR-R",
             title="国补政策版本穿越拦截",
             reason=(
                 f"评估基准日为 {eval_date.isoformat()}，但商业测算沿用了 {assumed_policy_year} 年旧国补口径"
-                f"（2026 年已收窄至 6 类核心大家电、仅限 1 级能效、统一 15%/上限 1500 元）。"
+                "（2026 年已收窄至 6 类核心大家电、仅限 1 级能效、统一 15%/上限 1500 元）。"
             ),
             remediation_action="立即切换至 2026 国补版本锁 (NDRC_MOF_2026_TRADE_IN) 重算资格与实付价。",
             details={
@@ -396,20 +257,18 @@ def evaluate_product(
             reason=f"政策口径与评估基准日 {eval_date.isoformat()} 对齐。",
         )
 
-    # ------------------------------------------------------------------
     # 2. CCC Mandatory Certification + EMC / Safety Transition Check
-    # ------------------------------------------------------------------
     has_ccc = bool(product.get("has_ccc_cert", False))
     if category in CNCA_CCC_CATEGORIES and not has_ccc:
         add_result(
             status="FAIL",
             rule_id="ccc_mandatory_certification",
-            trigger="T2",
+            trigger="TR-R",
             title="缺失 CNCA 强制 CCC 认证",
-            reason=f"品类 {category} 属于强制性产品认证目录，未取得有效 CCC 证书严禁出厂与上架销售。",
+            reason=f"品类 {category} 属于强制性产品认证目录，未取得有效 CCC 证书禁止出厂与上架销售。",
             remediation_action="向 CQC/CVC 提交整机安全与 EMC 型式试验并获取 CCC 证书。",
-            lead_time_weeks=int(remediation_overrides.get("ccc_weeks", 10)),
-            capex_cny=float(remediation_overrides.get("ccc_capex_cny", 220000.0)),
+            lead_time_weeks=_cfg_int("ccc_weeks"),
+            capex_cny=_cfg_float("ccc_capex_cny"),
         )
     else:
         add_result(
@@ -429,15 +288,15 @@ def evaluate_product(
         add_result(
             status=emc_status,
             rule_id="gb_emc_standard_transition",
-            trigger="T2",
+            trigger="TR-R",
             title=f"EMC 强标 {emc_std['code']} 换证缺口",
             reason=(
                 f"{emc_std['code']} 已于 {emc_eff.isoformat()} 实施（旧证 {emc_revoke.isoformat()} 撤销），"
                 f"当前证书仍停留在 {prod_emc}。"
             ),
             remediation_action=f"完成 {emc_std['code']} 射频骚扰补充检测与 CCC 证书换版。",
-            lead_time_weeks=int(remediation_overrides.get("emc_weeks", 6)),
-            capex_cny=float(remediation_overrides.get("emc_capex_cny", 90000.0)),
+            lead_time_weeks=_cfg_int("emc_weeks"),
+            capex_cny=_cfg_float("emc_capex_cny"),
             details={"current_emc": prod_emc, "required_emc": emc_std["code"]},
         )
 
@@ -450,21 +309,19 @@ def evaluate_product(
         add_result(
             status=safety_status,
             rule_id="gb_safety_standard_transition",
-            trigger="T2",
+            trigger="TR-R",
             title=f"安全强标 {safety_std['code']} 换证提示",
             reason=(
                 f"{safety_std['code']} 于 {safety_eff.isoformat()} 实施（旧证截止 {safety_revoke.isoformat()}），"
                 f"当前证书为 {prod_safety}，需补充远程控制与软件安全评估。"
             ),
             remediation_action=f"安排 {safety_std['code']} 差异测试并完成 CCC 换版。",
-            lead_time_weeks=int(remediation_overrides.get("safety_weeks", 8)),
-            capex_cny=float(remediation_overrides.get("safety_capex_cny", 110000.0)),
+            lead_time_weeks=_cfg_int("safety_weeks"),
+            capex_cny=_cfg_float("safety_capex_cny"),
             details={"current_safety": prod_safety, "required_safety": safety_std["code"]},
         )
 
-    # ------------------------------------------------------------------
-    # 3. Mandatory GB Energy Standard Transition (Refrigerator / Gas Stove / Washer)
-    # ------------------------------------------------------------------
+    # 3. Mandatory GB Energy Standard Transition
     claimed_tier = int(product.get("claimed_energy_tier", 1))
     claimed_std = str(product.get("claimed_standard_code", "")).strip()
     old_cert_renewed = bool(product.get("old_cert_renewed", False))
@@ -487,23 +344,21 @@ def evaluate_product(
             )
             needs_upgrade_to_t1 = effective_tier > 1
             if needs_upgrade_to_t1:
-                incremental_bom_for_tier1 = float(
-                    remediation_overrides.get("fridge_tier1_bom_delta_cny", 260.0)
-                )
+                incremental_bom_for_tier1 = _cfg_float("fridge_tier1_bom_delta_cny")
 
             if effective_tier >= 6:
                 add_result(
                     status="FAIL",
                     rule_id="gb_energy_standard_transition",
-                    trigger="T2",
+                    trigger="TR-R",
                     title=f"冰箱能效低于 {ref_std['code']} 准入底线（强制淘汰）",
                     reason=(
                         f"在 {eval_date.isoformat()} 适用的 {ref_std['code']} 下，{cap_l:.0f}L 日耗电 {daily_kwh:.2f} kWh "
                         f"低于 5 级准入门槛（新 1 级限值 {tier1_limit:.2f} kWh），禁止上市销售。"
                     ),
                     remediation_action="必须升级 VIP 真空绝热板、高效变频压缩机与系统匹配并重新备案。",
-                    lead_time_weeks=int(remediation_overrides.get("fridge_redesign_weeks", 18)),
-                    capex_cny=float(remediation_overrides.get("fridge_redesign_capex_cny", 1800000.0)),
+                    lead_time_weeks=_cfg_int("fridge_disqualified_weeks", "fridge_redesign_weeks"),
+                    capex_cny=_cfg_float("fridge_redesign_capex_cny"),
                     unit_bom_delta_cny=incremental_bom_for_tier1,
                     details={
                         "effective_standard": effective_standard,
@@ -513,10 +368,15 @@ def evaluate_product(
                     },
                 )
             elif not old_cert_renewed or claimed_std == ref_std["replaces"]:
+                recert_capex = (
+                    _cfg_float("fridge_redesign_capex_cny")
+                    if needs_upgrade_to_t1
+                    else _cfg_float("fridge_recert_only_capex_cny", "fridge_redesign_capex_cny")
+                )
                 add_result(
                     status="FAIL",
                     rule_id="gb_energy_standard_transition",
-                    trigger="T2",
+                    trigger="TR-R",
                     title=f"冰箱未切换 {ref_std['code']} 新标且旧一级降级为新 {effective_tier} 级",
                     reason=(
                         f"{ref_std['code']} 已于 {ref_eff.isoformat()} 强制实施，旧标 {ref_std['replaces']} 证书未换将于 "
@@ -525,15 +385,10 @@ def evaluate_product(
                     ),
                     remediation_action=(
                         "选项 A：升级 VIP 绝热板+高效压缩机冲刺新 1 级并完成能效标识换证；"
-                        "选项 B：按新降级重新备案并彻底剔除国补假设重算盈利。"
+                        "选项 B：按新降级重新备案并剔除国补假设重算盈利。"
                     ),
-                    lead_time_weeks=int(remediation_overrides.get("fridge_redesign_weeks", 16)),
-                    capex_cny=float(
-                        remediation_overrides.get(
-                            "fridge_redesign_capex_cny",
-                            1800000.0 if needs_upgrade_to_t1 else 150000.0,
-                        )
-                    ),
+                    lead_time_weeks=_cfg_int("fridge_redesign_weeks"),
+                    capex_cny=recert_capex,
                     unit_bom_delta_cny=incremental_bom_for_tier1,
                     details={
                         "effective_standard": effective_standard,
@@ -583,16 +438,16 @@ def evaluate_product(
                 add_result(
                     status="FAIL",
                     rule_id="gb_energy_standard_transition",
-                    trigger="T2",
+                    trigger="TR-R",
                     title=f"燃气灶未达标 {stove_std['code']} 新能效门槛",
                     reason=(
                         f"{stove_std['code']} 已于 {stove_eff.isoformat()} 实施（1 级热效率 >= {t1_min*100:.0f}%），"
                         f"实测热效率 {therm_eff*100:.1f}% 在新标下评定为 {effective_tier} 级（旧标宣称 {claimed_tier} 级）。"
                     ),
                     remediation_action="优化炉头燃烧器与热效率并完成 GB 30720-2025 能效换证。",
-                    lead_time_weeks=int(remediation_overrides.get("stove_redesign_weeks", 12)),
-                    capex_cny=float(remediation_overrides.get("stove_redesign_capex_cny", 650000.0)),
-                    unit_bom_delta_cny=float(remediation_overrides.get("stove_bom_delta_cny", 85.0)),
+                    lead_time_weeks=_cfg_int("stove_redesign_weeks"),
+                    capex_cny=_cfg_float("stove_redesign_capex_cny"),
+                    unit_bom_delta_cny=_cfg_float("stove_bom_delta_cny"),
                     details={
                         "effective_standard": effective_standard,
                         "effective_tier": effective_tier,
@@ -616,12 +471,12 @@ def evaluate_product(
             add_result(
                 status="FAIL",
                 rule_id="gb_energy_standard_transition",
-                trigger="T2",
+                trigger="TR-R",
                 title=f"洗衣机未完成 {wm_std['code']} 新标换证",
                 reason=f"{wm_std['code']} 已于 {wm_eff.isoformat()} 生效，必须按新版用水/用电及洗干一体限时标准复测换证。",
                 remediation_action="执行 GB 12021.4-2026 型式试验与能效标识换版。",
-                lead_time_weeks=12,
-                capex_cny=900000.0,
+                lead_time_weeks=_cfg_int("washer_recert_weeks"),
+                capex_cny=_cfg_float("washer_recert_capex_cny"),
             )
         else:
             add_result(
@@ -640,11 +495,11 @@ def evaluate_product(
             reason=f"品类 {category} 按宣称标准 {effective_standard}（{effective_tier} 级）登记。",
         )
 
-    # ------------------------------------------------------------------
-    # 4. SRRC Radio Type Approval (Wi-Fi / Bluetooth / 24GHz & 60GHz Radar)
-    # ------------------------------------------------------------------
+    # 4. SRRC Radio Type Approval
     raw_modules = product.get("wireless_modules", []) or []
     missing_srrc: List[Dict[str, Any]] = []
+    default_srrc_capex = _cfg_float("srrc_default_capex_cny")
+    default_srrc_weeks = _cfg_int("srrc_default_weeks")
     for mod in raw_modules:
         if isinstance(mod, str):
             m_type = mod.strip().lower()
@@ -656,19 +511,24 @@ def evaluate_product(
             cmiit_id = str(mod.get("cmiit_id", "")).strip()
         if not m_type:
             continue
-        meta = SRRC_REQUIRED_MODULES.get(
-            m_type, {"capex_cny": 100000.0, "weeks": 8, "label": m_type}
+        meta = srrc_modules_cfg.get(
+            m_type,
+            {"capex_cny": default_srrc_capex, "weeks": default_srrc_weeks, "label": m_type},
         )
         if not has_srrc or not cmiit_id:
             missing_srrc.append(
                 {
                     "type": m_type,
-                    "label": meta["label"],
+                    "label": meta.get("label", m_type),
                     "capex_cny": float(
-                        remediation_overrides.get(f"srrc_{m_type}_capex_cny", meta["capex_cny"])
+                        remediation_overrides.get(
+                            f"srrc_{m_type}_capex_cny", meta.get("capex_cny", default_srrc_capex)
+                        )
                     ),
                     "weeks": int(
-                        remediation_overrides.get(f"srrc_{m_type}_weeks", meta["weeks"])
+                        remediation_overrides.get(
+                            f"srrc_{m_type}_weeks", meta.get("weeks", default_srrc_weeks)
+                        )
                     ),
                 }
             )
@@ -678,7 +538,7 @@ def evaluate_product(
         add_result(
             status="FAIL",
             rule_id="srrc_radio_type_approval",
-            trigger="T2",
+            trigger="TR-R",
             title=f"缺失工信部 SRRC 型号核准 ({labels})",
             reason=(
                 f"智能家电搭载 {labels} 不享微功率豁免，未取得有效 SRRC 型号核准证 (CMIIT ID) "
@@ -698,9 +558,7 @@ def evaluate_product(
             reason="所有已声明无线/雷达模组均已核验具备有效 CMIIT ID（或无无线发射模块）。",
         )
 
-    # ------------------------------------------------------------------
     # 5. 2026 National Trade-In Subsidy & Provincial Whitelist Check
-    # ------------------------------------------------------------------
     eligible_cats = [str(c).lower() for c in subsidy_cfg.get("eligible_categories", [])]
     eligible_tiers = [int(t) for t in subsidy_cfg.get("eligible_energy_tiers", [1])]
     cat_eligible = category in eligible_cats
@@ -721,9 +579,9 @@ def evaluate_product(
         add_result(
             status="FAIL",
             rule_id="national_subsidy_2026_eligibility",
-            trigger="T2",
+            trigger="TR-R",
             title="丧失 2026 国补资格（商业假设与法定门槛冲突）",
-            reason="；".join(reasons) + "。严禁继续按享受 15% 国补口径测算销量与到手价。",
+            reason="；".join(reasons) + "。禁止继续按享受 15% 国补口径测算销量与到手价。",
             remediation_action="要么投入改型冲刺新国标 1 级能效，要么在经济模型中按 0 国补及降价折让重算 ROI。",
             details={
                 "category_eligible": cat_eligible,
@@ -766,12 +624,12 @@ def evaluate_product(
             add_result(
                 status="CONDITIONAL_WAIT",
                 rule_id="provincial_whitelist_three_consistencies",
-                trigger="T2",
+                trigger="TR-R",
                 title="省级国补白名单与三一致核销前置未齐备",
-                reason="缺失项：" + "；".join(missing_wl) + "。需财务与渠道法务 T2 签发后方可上线核销。",
+                reason="缺失项：" + "；".join(missing_wl) + "。需财务与渠道法务 TR-R 签发后方可上线核销。",
                 remediation_action="完成省级商务厅白名单公示、三一致开票与 SN 码回传联调，并签署价格承诺。",
-                lead_time_weeks=int(remediation_overrides.get("whitelist_weeks", 4)),
-                capex_cny=float(remediation_overrides.get("whitelist_capex_cny", 80000.0)),
+                lead_time_weeks=_cfg_int("whitelist_weeks"),
+                capex_cny=_cfg_float("whitelist_capex_cny"),
                 details={"missing_whitelist_items": missing_wl},
             )
         else:
@@ -783,9 +641,7 @@ def evaluate_product(
                 reason="白名单备案、三一致开票及禁先涨后补承诺均齐备。",
             )
 
-    # ------------------------------------------------------------------
     # 6. Delivery & Installation Service Coverage + Platform DSR Check
-    # ------------------------------------------------------------------
     city_cov = float(product.get("prefecture_city_coverage_pct", 100.0))
     county_cov = float(product.get("key_county_coverage_pct", 100.0))
     city_min = float(service_cfg.get("prefecture_city_coverage_min_pct", 100.0))
@@ -797,17 +653,26 @@ def evaluate_product(
         net_capex = float(
             remediation_overrides.get(
                 "service_network_capex_cny",
-                round((city_gap * 60000.0) + (county_gap * 35000.0), 2),
+                round(
+                    (city_gap * _cfg_float("city_gap_capex_per_pct_cny"))
+                    + (county_gap * _cfg_float("county_gap_capex_per_pct_cny")),
+                    2,
+                ),
             )
         )
         net_weeks = int(
-            remediation_overrides.get("service_network_weeks", 8 if county_gap >= 15 else 4)
+            remediation_overrides.get(
+                "service_network_weeks",
+                _cfg_int("service_network_weeks_large_gap")
+                if county_gap >= 15
+                else _cfg_int("service_network_weeks_small_gap"),
+            )
         )
         cov_status = "FAIL" if city_cov < city_min else "CONDITIONAL_WAIT"
         add_result(
             status=cov_status,
             rule_id="service_network_coverage_guard",
-            trigger="T3",
+            trigger="TR-K",
             title="送装一体售后网点覆盖不足（触发平台体验分熔断高风险）",
             reason=(
                 f"地级市覆盖 {city_cov:.1f}%（底线 {city_min:.0f}%），目标重点县城覆盖 {county_cov:.1f}% "
@@ -839,17 +704,15 @@ def evaluate_product(
             add_result(
                 status="CONDITIONAL_WAIT",
                 rule_id="platform_dsr_circuit_breaker",
-                trigger="T3",
+                trigger="TR-K",
                 title="平台 30 天纠纷退款率突破熔断警戒线",
                 reason=f"当前纠纷率 {dispute_rate*100:.2f}% > 平台警戒线 {max_dispute*100:.2f}%。",
                 remediation_action="整改物流包装与预约安装 SLA 后再提报新品大促。",
-                lead_time_weeks=4,
-                capex_cny=50000.0,
+                lead_time_weeks=_cfg_int("platform_dsr_weeks"),
+                capex_cny=_cfg_float("platform_dsr_capex_cny"),
             )
 
-    # ------------------------------------------------------------------
     # 7. Aggregate Verdict & Actionable Options
-    # ------------------------------------------------------------------
     if red_cards:
         overall_status = "FAIL"
     elif conditional_waits:
@@ -879,7 +742,7 @@ def evaluate_product(
         "category": category,
         "evaluation_date": eval_date.isoformat(),
         "overall_status": overall_status,
-        "non_compensatory_notice": "二元法规/国标/SRRC/覆盖硬规则严禁混入连续加权总分；FAIL 状态下即使 ROI 为正亦不可放行。",
+        "non_compensatory_notice": "二元法规/国标/SRRC/覆盖硬规则禁止混入连续加权总分；FAIL 状态下即使 ROI 为正亦不可放行。",
         "red_cards": red_cards,
         "conditional_waits": conditional_waits,
         "passed_rules": passed_rules,
@@ -930,7 +793,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     version_lock = None
     if args.version_lock:
-        version_lock = _load_simple_yaml_or_json(Path(args.version_lock))
+        version_lock = _load_structured(Path(args.version_lock))
 
     result = evaluate_product(product, eval_date_str=args.eval_date, version_lock=version_lock)
     payload = json.dumps(result, ensure_ascii=False, indent=2)

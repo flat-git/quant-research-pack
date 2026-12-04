@@ -1,10 +1,11 @@
 pack_id: innovation_management
 display_name: "创新管理与研发组合"
 version: "1.2.0"
+execution_mode: "declarative_rules"
 default_track: B
 default_tier: T2
 fast_track_eligible: true
-description: "默认走 Track B 贫数据假设-知识台账旁路（S0 -> S1-B -> S3-B -> S4-B -> S5），融合 ISO 56002、Stage-Gate、H1-H2-H3 (70-20-10) 组合配置、TRL、Discovery-Driven 逆向利润表、外部参考类基率校验、预设 Kill Criteria 与非对抗反顺从协议。"
+description: "默认走 Track B 贫数据假设-知识台账旁路的声明式域包（S0 -> S1-B -> S3-B -> S4-B -> S5），融合 ISO 56002、Stage-Gate、H1-H2-H3 (70-20-10) 组合配置、TRL、Discovery-Driven 逆向利润表、外部参考类基率校验、预设 Kill Criteria 与非对抗反顺从协议。"
 
 framework_anchors:
   - "Track_B_Assumption_Rich_Bypass"
@@ -98,13 +99,13 @@ solver_tiers:
     - "portfolio_pareto_frontier_optimizer"
 
 tri_trigger_thresholds:
-  T1_uncertainty:
+  TR_U_uncertainty:
     unverified_load_bearing_assumptions_top_k: 5
-  T2_materiality_accountability:
+  TR_R_regulatory_materiality:
     portfolio_70_20_10_risk_budget_signoff: true
     executive_waiver_written_accountability: true
     ignore_ai_confidence: true
-  T3_kill_anti_bias:
+  TR_K_kill_anti_bias:
     preset_kill_criteria_mandatory_before_funding: true
     sunk_cost_escalation_trigger: true
     non_adversarial_anti_sycophancy_four_step_enabled: true

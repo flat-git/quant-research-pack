@@ -1,5 +1,14 @@
 # OpenAI Codex CLI Multi-Agent Configuration Example
-# Copy to <project>/.codex/config.toml (or merge into ~/.codex/config.toml)
+# Copy to <project>/.codex/config.toml (or merge into ~/.codex/config.toml).
+#
+# Notes:
+# 1. Project-level `.codex/config.toml` only takes effect in trusted projects.
+# 2. Custom agents placed under `.codex/agents/*.toml` with `name` and `description`
+#    are auto-discovered by Codex CLI; do NOT duplicate `[agents.<name>] config_file`
+#    tables here, or Codex may fail to load or register duplicate agents.
+# 3. Exact multi-agent keys (e.g. `[features] multi_agent` vs
+#    `agents.max_concurrent_threads_per_session`) vary across Codex CLI versions;
+#    adjust to match your local `codex --version` config reference.
 
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
@@ -10,27 +19,3 @@ multi_agent = true
 [agents]
 max_threads = 6
 max_depth = 1
-
-[agents.coordinator]
-description = "主协调官：唯一人类对话入口、S0/S1 grill-me 访谈、维护 _control/ 控制面与多智能体路由。"
-config_file = "agents/coordinator.toml"
-
-[agents.data_hygiene]
-description = "数据探针与可逆清洗对齐专家：只读探针、马甲归一、ASOF JOIN 与三守恒桥。"
-config_file = "agents/data_hygiene.toml"
-
-[agents.domain_benchmarker]
-description = "领域标准、版本锁与二元硬规则前置裁决专家。"
-config_file = "agents/domain_benchmarker.toml"
-
-[agents.quant_modeler]
-description = "定量建模、低 N M-Audit、经济性求解与 factsheet.json 编译专家。"
-config_file = "agents/quant_modeler.toml"
-
-[agents.ach_challenger]
-description = "有限红军：ACH 竞争假设反证矩阵、Pre-mortem 与非对抗反顺从质询。"
-config_file = "agents/ach_challenger.toml"
-
-[agents.verifier]
-description = "绝对只读冷启动盲检员：sandbox_mode=read-only，运行 verify_factsheet_v2.py 与 state_and_gates.py 核验交付物。"
-config_file = "agents/verifier.toml"

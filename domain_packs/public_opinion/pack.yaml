@@ -1,10 +1,11 @@
 pack_id: public_opinion
 display_name: "企业舆情与社媒情报"
 version: "1.2.0"
+execution_mode: "declarative_rules"
 default_track: A
 default_tier: T2
 fast_track_eligible: true
-description: "面向企业舆情监测、危机溯源、高管与品牌社媒矩阵诊断的定量研究域包，融合 AMEC 7 层评估、三层账号矩阵与 DISARM 反操控战术分类。"
+description: "面向企业舆情监测、危机溯源、高管与品牌社媒矩阵诊断的声明式研究域包，融合 AMEC 7 层评估、三层账号矩阵与 DISARM 反操控战术分类。"
 
 framework_anchors:
   - "AMEC_Integrated_Evaluation_7_Layer"
@@ -28,8 +29,8 @@ ontology:
   crisis_severity_levels:
     blue: "常规波动，单平台局部负面，持续观察"
     yellow: "单平台快速聚集或核心产品线负面抬头，进入专项跟踪"
-    orange: "跨 3 个及以上平台扩散、监管/官媒关注或高管涉险，强制触发 T2 熔断"
-    red: "系统性公关危机、执法调查、大面积安全/召回事件，强制触发 T2 熔断"
+    orange: "跨 3 个及以上平台扩散、监管/官媒关注或高管涉险，强制触发 TR-R 停机"
+    red: "系统性公关危机、执法调查、大面积安全/召回事件，强制触发 TR-R 停机"
 
 certified_metrics:
   - id: buzz_volume_clean
@@ -95,14 +96,14 @@ solver_tiers:
     - "meta_robyn_r_mmm"
 
 tri_trigger_thresholds:
-  T1_uncertainty:
+  TR_U_uncertainty:
     stratified_audit_min_pos: 30
     stratified_audit_min_neg: 30
     precision_floor: 0.80
     recall_floor: 0.75
     anomaly_peaks_top_k_drilldown: 5
     pareto_human_triage_max: 10
-  T2_materiality_accountability:
+  TR_R_regulatory_materiality:
     crisis_levels_hard_halt:
       - "orange"
       - "red"
@@ -110,7 +111,7 @@ tri_trigger_thresholds:
     negative_spike_multiplier_halt: 3.0
     legal_or_regulator_mention_halt: true
     ignore_ai_confidence: true
-  T3_kill_anti_bias:
+  TR_K_kill_anti_bias:
     modularity_q_min_for_cluster_claim: 0.20
     balanced_panel_min_ratio: 0.60
     ban_pseudo_human_audit_claim: true

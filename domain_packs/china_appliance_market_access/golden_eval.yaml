@@ -66,8 +66,8 @@ golden_cases:
       effective_energy_tier_gt_1: true
       subsidy_2026_eligible: false
       tri_triggers_must_include:
-        - "T2"
-        - "T3"
+        - "TR-R"
+        - "TR-K"
       audited_no_subsidy_roi_negative: true
 
   - case_id: "CAMA-STOVE-2026-02"

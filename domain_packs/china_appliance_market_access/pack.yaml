@@ -1,10 +1,11 @@
 pack_id: china_appliance_market_access
 display_name: "中国家电国内市场准入"
 version: "1.2.0"
+execution_mode: "declarative_and_solvers"
 default_track: A
 default_tier: T3
 fast_track_eligible: false
-description: "严格聚焦中国大陆国内家电市场准入的三层评估域包（强制法规与国标切换 -> 2026国补与省白名单 -> 渠道/下沉/精装/送装履约），执行二元硬规则一票否决先于连续经济性优化。"
+description: "严格聚焦中国大陆国内家电市场准入的三层评估域包（强制法规与国标切换 -> 2026国补与省白名单 -> 渠道/下沉/精装/送装履约），配齐 L0 纯标准库求解器，执行二元硬规则一票否决先于连续经济性优化。"
 
 access_layers:
   layer_1_mandatory_regulations: "CCC 强制认证、生效版强制 GB 能效/水效/安全/EMC、无线射频 SRRC 型号核准 (CMIIT ID)、个保法与数据安全合规"
@@ -83,6 +84,63 @@ reference_version_lock_template:
     key_county_coverage_min_pct: 85.0
     platform_30d_dispute_rate_max: 0.008
 
+default_remediation_capex:
+  ccc_capex_cny: 220000
+  ccc_weeks: 10
+  emc_capex_cny: 90000
+  emc_weeks: 6
+  safety_capex_cny: 110000
+  safety_weeks: 8
+  fridge_redesign_capex_cny: 1800000
+  fridge_recert_only_capex_cny: 150000
+  fridge_redesign_weeks: 16
+  fridge_disqualified_weeks: 18
+  fridge_tier1_bom_delta_cny: 260
+  stove_redesign_capex_cny: 650000
+  stove_redesign_weeks: 12
+  stove_bom_delta_cny: 85
+  washer_recert_capex_cny: 900000
+  washer_recert_weeks: 12
+  whitelist_capex_cny: 80000
+  whitelist_weeks: 4
+  city_gap_capex_per_pct_cny: 60000
+  county_gap_capex_per_pct_cny: 35000
+  service_network_weeks_large_gap: 8
+  service_network_weeks_small_gap: 4
+  platform_dsr_capex_cny: 50000
+  platform_dsr_weeks: 4
+  srrc_default_capex_cny: 100000
+  srrc_default_weeks: 8
+  srrc_modules:
+    wifi:
+      capex_cny: 60000
+      weeks: 6
+      label: "Wi-Fi 无线模组"
+    bluetooth:
+      capex_cny: 50000
+      weeks: 6
+      label: "蓝牙无线模组"
+    radar_24ghz:
+      capex_cny: 100000
+      weeks: 8
+      label: "24GHz 毫米波雷达"
+    radar_60ghz:
+      capex_cny: 120000
+      weeks: 10
+      label: "60GHz 毫米波雷达"
+    zigbee:
+      capex_cny: 55000
+      weeks: 6
+      label: "Zigbee 模组"
+    uwb:
+      capex_cny: 110000
+      weeks: 10
+      label: "UWB 超宽带模组"
+    cellular:
+      capex_cny: 150000
+      weeks: 12
+      label: "蜂窝通信模组"
+
 certified_metrics:
   - id: pre_subsidy_transaction_price_cny
     name: "国补前成交价"
@@ -150,16 +208,16 @@ solver_tiers:
     - "docling_mineru_policy_pdf_parser"
 
 tri_trigger_thresholds:
-  T1_uncertainty:
+  TR_U_uncertainty:
     top_clone_sku_merges_review: 10
     avc_vs_gfk_gap_review_pct: 15.0
     abnormal_low_paid_price_review: true
-  T2_materiality_accountability:
+  TR_R_regulatory_materiality:
     ccc_srrc_gb_red_card_halt: true
     no_price_hike_pledge_and_financing_signoff: true
     cross_channel_floor_price_and_b2b_credit_halt: true
     ignore_ai_confidence: true
-  T3_kill_anti_bias:
+  TR_K_kill_anti_bias:
     min_first_year_roi_pct: 0.0
     max_payback_months: 18.0
     county_coverage_floor_pct: 85.0
