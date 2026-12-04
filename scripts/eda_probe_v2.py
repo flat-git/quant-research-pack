@@ -4,14 +4,13 @@
 Read-Only EDA Probe v2 (eda_probe_v2.py) — L0 Pure Python Stdlib.
 
 Features:
-  - Strictly read-only on all raw inputs (never modifies source files)
-  - Auto encoding detection (UTF-8-SIG / UTF-8 / GB18030) + line-level quarantine
-  - Bad-row quarantine (DuckDB store_rejects style: encoding error / ragged columns / CSV error
-    -> workspace.sqlite:quarantine_rejects in compact mode or 00_raw/quarantine_rejects.csv in standard mode)
+  - Strictly read-only on all raw inputs (never modifies source files or writes rejects into 00_raw/)
+  - Multi-segment encoding detection (UTF-8-SIG / UTF-8 / GB18030) scanning beyond first 200 lines
+  - Bad-row quarantine -> workspace.sqlite:quarantine_rejects (compact) or 01_staged/quarantine_rejects.csv (standard)
+  - Portable workspace-relative paths stored in raw_manifest.json and state.json
   - Chunked Ingest tracking (parent_id + part_sha256[] + merged_sha256)
-  - Per-column stats: non-null rate, missing semantics, unique count, min/median/mean/max/std/skewness
-  - Head/tail partial-period detection (is_partial_period)
-  - Effective sample size N_eff & automatic statistical tier (<15 Low-N M-Audit, 15..29 Non-Parametric, >=30 Full Track A)
+  - Per-column stats: date_or_datetime detection, negative-value warnings, optional --pk-col duplicate check
+  - Head/tail partial-period detection (is_partial_period) & N_eff statistical tiering
 """
 from __future__ import annotations
 
@@ -26,7 +25,8 @@ import math
 import re
 import statistics
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -35,40 +35,22 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import common  # noqa: E402
+import constants  # noqa: E402
 
-EXPLICIT_NA_TOKENS: frozenset[str] = frozenset(
-    {
-        "na",
-        "n/a",
-        "null",
-        "none",
-        "nan",
-        "nil",
-        "-",
-        "--",
-        "未知",
-        "暂无",
-        "无",
-        "不适用",
-        "未披露",
-        "缺失",
-        "not_found",
-        "explicitly_absent",
-    }
-)
+EXPLICIT_NA_TOKENS: frozenset[str] = constants.EXPLICIT_NA_TOKENS
 
 _DATE_PATTERNS = (
-    (re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$"), True),
-    (re.compile(r"^(\d{4})年(\d{1,2})月(\d{1,2})日?$"), True),
-    (re.compile(r"^(\d{4})[-/.](\d{1,2})$"), False),
+    (re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$"), True),
+    (re.compile(r"^(\d{4})年(\d{1,2})月(\d{1,2})日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$"), True),
+    (re.compile(r"^(\d{4})[-/](\d{1,2})$"), False),
     (re.compile(r"^(\d{4})年(\d{1,2})月$"), False),
 )
 
 
 def _try_parse_date(val: str) -> tuple[dt.date, bool] | None:
-    """Return (date, has_day) if val matches a supported date format."""
+    """Return (date, has_day) if val matches an unambiguous calendar date/datetime format."""
     s = val.strip()
-    if not s or len(s) > 32:
+    if not s or len(s) > 36:
         return None
     for pat, has_day in _DATE_PATTERNS:
         m = pat.match(s)
@@ -85,17 +67,15 @@ def _try_parse_date(val: str) -> tuple[dt.date, bool] | None:
 
 
 def _try_parse_float(val: str) -> float | None:
-    s = val.strip().replace(",", "")
+    s = val.strip()
     if not s:
         return None
-    is_pct = s.endswith("%")
-    if is_pct:
+    if s.endswith("%"):
         s = s[:-1].strip()
     try:
-        v = float(s)
-        if not math.isfinite(v):
-            return None
-        return v
+        d = common.to_decimal(s)
+        v = float(d)
+        return v if math.isfinite(v) else None
     except ValueError:
         return None
 
@@ -105,13 +85,27 @@ def _sample_skewness(vals: list[float], mean_v: float, std_v: float) -> float | 
     if n < 3 or std_v <= 0.0:
         return None
     m3 = sum(((x - mean_v) / std_v) ** 3 for x in vals)
-    # Adjusted Fisher-Pearson standardized moment coefficient
     factor = n / ((n - 1) * (n - 2))
     return round(factor * m3, 4)
 
 
 def _count_unescaped_quotes(text: str) -> int:
     return text.count('"')
+
+
+def _select_non_ascii_sample_lines(raw_lines: list[bytes], limit: int) -> list[bytes]:
+    """Select non-ASCII lines across the full file (head + uniform stride) so late GBK/UTF-8 rows are never missed."""
+    non_ascii = [ln for ln in raw_lines if not ln.isascii()]
+    if not non_ascii:
+        return []
+    if len(non_ascii) <= limit:
+        return non_ascii
+    head_n = limit // 2
+    tail_pool = non_ascii[head_n:]
+    rem = limit - head_n
+    step = max(1, len(tail_pool) // rem)
+    sampled = non_ascii[:head_n] + tail_pool[::step][:rem]
+    return sampled
 
 
 def _read_csv_with_quarantine(
@@ -121,9 +115,6 @@ def _read_csv_with_quarantine(
     expected_header: list[str] | None,
 ) -> tuple[list[str], list[dict[str, str]], list[dict[str, Any]], str, str]:
     """Read a CSV/TSV file strictly read-only, quarantining corrupt/ragged lines without crashing."""
-    chosen_enc = common.detect_encoding(path) if encoding == "auto" else encoding
-    # If auto fell back to latin-1 because of isolated bad bytes in an otherwise UTF-8/GB18030 file,
-    # check whether utf-8 or gb18030 decodes >95% of lines cleanly so bad lines get quarantined!
     raw_bytes = path.read_bytes()
     raw_lines = raw_bytes.splitlines()
 
@@ -131,21 +122,26 @@ def _read_csv_with_quarantine(
         if raw_bytes.startswith(b"\xef\xbb\xbf"):
             chosen_enc = "utf-8-sig"
         else:
-            # Test utf-8 and gb18030 line pass rate
-            best_enc = "utf-8"
-            best_ok = -1
-            for cand in ("utf-8", "gb18030"):
-                ok_cnt = 0
-                for b_ln in raw_lines[:200]:
-                    try:
-                        b_ln.decode(cand)
-                        ok_cnt += 1
-                    except UnicodeDecodeError:
-                        pass
-                if ok_cnt > best_ok:
-                    best_ok = ok_cnt
-                    best_enc = cand
-            chosen_enc = best_enc
+            sample_non_ascii = _select_non_ascii_sample_lines(raw_lines, constants.EDA_ENCODING_SCAN_LINES)
+            if not sample_non_ascii:
+                chosen_enc = "utf-8"
+            else:
+                best_enc = "utf-8"
+                best_ok = -1
+                for cand in ("utf-8", "gb18030"):
+                    ok_cnt = 0
+                    for b_ln in sample_non_ascii:
+                        try:
+                            b_ln.decode(cand)
+                            ok_cnt += 1
+                        except UnicodeDecodeError:
+                            pass
+                    if ok_cnt > best_ok:
+                        best_ok = ok_cnt
+                        best_enc = cand
+                chosen_enc = best_enc
+    else:
+        chosen_enc = encoding
 
     rejects: list[dict[str, Any]] = []
     decoded_lines: list[tuple[int, str]] = []
@@ -181,7 +177,6 @@ def _read_csv_with_quarantine(
             sample = "\n".join(ln for _, ln in decoded_lines[:10])
             chosen_delim = common.detect_delimiter(sample)
 
-    # Parse logical CSV records (supporting multiline quoted fields while catching bad lines)
     header: list[str] | None = list(expected_header) if expected_header else None
     valid_rows: list[dict[str, str]] = []
 
@@ -209,7 +204,6 @@ def _read_csv_with_quarantine(
         if header is None:
             header = [c.strip() for c in row]
             return
-        # Skip repeated header row on chunked continuation parts
         if expected_header is not None and not valid_rows and [c.strip() for c in row] == header:
             return
         if len(row) != len(header):
@@ -232,13 +226,12 @@ def _read_csv_with_quarantine(
         if quote_parity == 0:
             _flush_record("\n".join(buf_lines), buf_start_no)
             buf_lines = []
-        elif len(buf_lines) >= 20:
-            # Guard against unclosed stray quote swallowing the whole file
+        elif len(buf_lines) >= constants.EDA_MULTILINE_QUOTE_MAX_LINES:
             rejects.append(
                 {
                     "source_file": path.name,
                     "line_no": buf_start_no,
-                    "reason": "csv_parse_error: unclosed_quote_exceeded_20_lines",
+                    "reason": f"csv_parse_error: unclosed_quote_exceeded_{constants.EDA_MULTILINE_QUOTE_MAX_LINES}_lines",
                     "raw_content": buf_lines[0][:500],
                 }
             )
@@ -262,7 +255,6 @@ def _detect_partial_period(rows: list[dict[str, str]], date_col: str | None, col
     """Detect incomplete head/tail calendar months in the date column."""
     target_col = date_col
     if not target_col:
-        # Auto-detect date column from first 50 rows
         for col in columns:
             hits = 0
             checked = 0
@@ -318,7 +310,6 @@ def _detect_partial_period(rows: list[dict[str, str]], date_col: str | None, col
                 f"尾月 {max_daily.year}-{max_daily.month:02d} 截止于 {max_daily.isoformat()}（该月共 {last_month_days} 天），疑似尾月残月"
             )
 
-    # Also check sharp volume drop on boundary months when >= 3 months exist
     if len(sorted_yms) >= 3:
         interior_counts = [ym_counts[ym] for ym in sorted_yms[1:-1]]
         med_interior = statistics.median(interior_counts) if interior_counts else 0
@@ -373,16 +364,49 @@ def _classify_stat_tier(n_eff: int) -> dict[str, Any]:
     }
 
 
-def _profile_columns(columns: list[str], rows: list[dict[str, str]]) -> dict[str, Any]:
+def _check_primary_key(rows: list[dict[str, str]], pk_col_arg: str | None, columns: list[str]) -> dict[str, Any] | None:
+    if not pk_col_arg:
+        return None
+    pk_cols = [c.strip() for c in pk_col_arg.split(",") if c.strip()]
+    missing = [c for c in pk_cols if c not in columns]
+    if missing:
+        raise ValueError(f"--pk-col column(s) {missing} not found in columns: {columns}")
+    counts: Counter[tuple[str, ...]] = Counter()
+    null_rows = 0
+    for r in rows:
+        parts = [str(r.get(c, "") or "").strip() for c in pk_cols]
+        if any(p == "" for p in parts):
+            null_rows += 1
+        counts[tuple(parts)] += 1
+    dups = {("|".join(k) if len(k) > 1 else k[0]): cnt for k, cnt in counts.items() if cnt > 1}
+    dup_extra_rows = sum(cnt - 1 for cnt in counts.values() if cnt > 1)
+    return {
+        "pk_cols": pk_cols,
+        "total_rows": len(rows),
+        "unique_keys": len(counts),
+        "duplicate_key_count": len(dups),
+        "duplicate_extra_rows": dup_extra_rows,
+        "null_pk_rows": null_rows,
+        "has_duplicates": len(dups) > 0,
+        "sample_duplicates": dict(list(dups.items())[:10]),
+    }
+
+
+def _profile_columns(columns: list[str], rows: list[dict[str, str]]) -> tuple[dict[str, Any], list[str]]:
     total = len(rows)
     profiles: dict[str, Any] = {}
+    top_warnings: list[str] = []
+
     for col in columns:
         blank_cnt = 0
         explicit_na_cnt = 0
         explicit_na_seen: Counter[str] = Counter()
         non_null_vals: list[str] = []
         numeric_vals: list[float] = []
+        date_vals: list[dt.date] = []
         zero_cnt = 0
+        neg_cnt = 0
+        neg_sum = Decimal("0")
 
         for r in rows:
             raw = r.get(col, "")
@@ -395,11 +419,23 @@ def _profile_columns(columns: list[str], rows: list[dict[str, str]]) -> dict[str
                 explicit_na_seen[s] += 1
                 continue
             non_null_vals.append(s)
+
+            dp = _try_parse_date(s)
+            if dp is not None:
+                date_vals.append(dp[0])
+                continue
+
             f = _try_parse_float(s)
             if f is not None:
                 numeric_vals.append(f)
                 if f == 0.0:
                     zero_cnt += 1
+                elif f < 0.0:
+                    neg_cnt += 1
+                    try:
+                        neg_sum += common.to_decimal(s.rstrip("%").strip())
+                    except ValueError:
+                        pass
 
         non_null_cnt = len(non_null_vals)
         null_cnt = blank_cnt + explicit_na_cnt
@@ -421,12 +457,21 @@ def _profile_columns(columns: list[str], rows: list[dict[str, str]]) -> dict[str
             ),
         }
 
-        if non_null_cnt > 0 and (len(numeric_vals) / non_null_cnt) >= 0.7:
+        if non_null_cnt > 0 and (len(date_vals) / non_null_cnt) >= 0.7:
+            col_info["inferred_type"] = "date_or_datetime"
+            col_info["date_stats"] = {
+                "parseable_count": len(date_vals),
+                "min_date": min(date_vals).isoformat(),
+                "max_date": max(date_vals).isoformat(),
+            }
+        elif non_null_cnt > 0 and (len(numeric_vals) / non_null_cnt) >= 0.7:
             mean_v = statistics.fmean(numeric_vals)
             med_v = statistics.median(numeric_vals)
             std_v = statistics.stdev(numeric_vals) if len(numeric_vals) >= 2 else 0.0
             col_info["inferred_type"] = "numeric"
             col_info["zero_count"] = zero_cnt
+            col_info["negative_count"] = neg_cnt
+            col_info["negative_sum"] = str(neg_sum)
             col_info["numeric_stats"] = {
                 "count": len(numeric_vals),
                 "min": round(min(numeric_vals), 6),
@@ -440,16 +485,24 @@ def _profile_columns(columns: list[str], rows: list[dict[str, str]]) -> dict[str
                 col_info["missing_semantics_warning"] = (
                     "Both numeric 0 and missing/NA values exist — verify not_found != 0 before aggregation"
                 )
+            if neg_cnt > 0:
+                warn = (
+                    f"Column {col!r} contains {neg_cnt} negative value(s) (sum={neg_sum}); "
+                    "verify refunds/reversals and configure mask_reversals in align_apply.py"
+                )
+                col_info["negative_values_warning"] = warn
+                top_warnings.append(warn)
         else:
             col_info["inferred_type"] = "categorical_or_text"
             top_vals = Counter(non_null_vals).most_common(5)
             col_info["top_values"] = [{"value": k[:80], "count": v} for k, v in top_vals]
 
         profiles[col] = col_info
-    return profiles
+    return profiles, top_warnings
 
 
 def _persist_quarantine(workspace: Path, mode: str, rejects: list[dict[str, Any]]) -> str | None:
+    """Persist bad rows to sqlite (compact) or 01_staged/quarantine_rejects.csv (standard, keeping 00_raw/ read-only)."""
     if not rejects:
         return None
     now = common.utc_now_iso()
@@ -466,7 +519,7 @@ def _persist_quarantine(workspace: Path, mode: str, rejects: list[dict[str, Any]
             conn.close()
         return "sqlite://quarantine_rejects"
 
-    q_path = workspace / "00_raw" / "quarantine_rejects.csv"
+    q_path = workspace / "01_staged" / "quarantine_rejects.csv"
     q_path.parent.mkdir(parents=True, exist_ok=True)
     write_header = not q_path.exists()
     with q_path.open("a", encoding="utf-8", newline="") as fh:
@@ -475,7 +528,7 @@ def _persist_quarantine(workspace: Path, mode: str, rejects: list[dict[str, Any]
             writer.writeheader()
         for r in rejects:
             writer.writerow({**r, "created_at": now})
-    return str(q_path.relative_to(workspace))
+    return common.rel_path_or_str(q_path, workspace)
 
 
 def probe_inputs(
@@ -484,6 +537,7 @@ def probe_inputs(
     chunk_parent: str | None = None,
     date_col: str | None = None,
     entity_col: str | None = None,
+    pk_col: str | None = None,
     encoding: str = "auto",
     delimiter: str = "auto",
     stage_table: str | None = None,
@@ -500,19 +554,16 @@ def probe_inputs(
             raise FileNotFoundError(f"Input file not found: {raw_p}")
         resolved_inputs.append(p)
 
-    # Compute individual & merged SHA-256 strictly read-only
     part_hashes: list[dict[str, Any]] = []
     merged_hasher = hashlib.sha256()
     for idx, p in enumerate(resolved_inputs):
         f_sha = common.sha256_file(p)
         f_size = p.stat().st_size
-        part_hashes.append({"part_index": idx + 1, "file": p.name, "path": str(p), "sha256": f_sha, "size_bytes": f_size})
+        rel_key = common.rel_path_or_str(p, ws)
+        part_hashes.append(
+            {"part_index": idx + 1, "file": p.name, "path": rel_key, "sha256": f_sha, "size_bytes": f_size}
+        )
         merged_hasher.update(f"{idx}:{f_sha}\n".encode("utf-8"))
-        # Register input hash for staleness checking
-        try:
-            rel_key = str(p.relative_to(ws))
-        except ValueError:
-            rel_key = str(p)
         state.setdefault("input_hashes", {})[rel_key] = f_sha
 
     merged_sha = merged_hasher.hexdigest()
@@ -534,8 +585,10 @@ def probe_inputs(
     header = header or []
     quarantine_target = _persist_quarantine(ws, mode, all_rejects)
 
+    staged_table_ref: str | None = None
     if stage_table and header:
-        tbl_name = common.sanitize_sql_ident(stage_table if stage_table.startswith("staged_") else f"staged_{stage_table}")
+        raw_tbl = stage_table if stage_table.startswith("staged_") else f"staged_{stage_table}"
+        tbl_name = common.sanitize_sql_ident(raw_tbl)
         conn = common.connect_ws_db(ws, init_schema=True)
         try:
             n_written = common.write_table_to_sqlite(conn, tbl_name, header, all_rows, overwrite=True)
@@ -546,11 +599,26 @@ def probe_inputs(
             conn.commit()
         finally:
             conn.close()
+        staged_table_ref = f"sqlite://{tbl_name}"
 
-    col_profiles = _profile_columns(header, all_rows)
+    col_profiles, col_warnings = _profile_columns(header, all_rows)
     partial_period = _detect_partial_period(all_rows, date_col, header)
+    pk_check = _check_primary_key(all_rows, pk_col, header)
 
-    # Effective sample size N_eff
+    warnings = list(col_warnings)
+    if pk_check and pk_check["has_duplicates"]:
+        warnings.append(
+            f"Primary key {pk_check['pk_cols']} has {pk_check['duplicate_key_count']} duplicate key(s) "
+            f"({pk_check['duplicate_extra_rows']} extra duplicate row(s)); configure dedup in align_apply.py"
+        )
+    if pk_check and pk_check["null_pk_rows"] > 0:
+        warnings.append(f"Primary key {pk_check['pk_cols']} has {pk_check['null_pk_rows']} null/blank row(s)")
+    if all_rejects and not staged_table_ref:
+        warnings.append(
+            f"Quarantined {len(all_rejects)} bad row(s) to {quarantine_target}; "
+            "re-run with --stage-table staged_<name> so S2 align_apply.py and conservation_bridge.py read clean staged rows."
+        )
+
     n_rows = len(all_rows)
     n_entities: int | None = None
     if entity_col:
@@ -577,10 +645,10 @@ def probe_inputs(
         "valid_rows": n_rows,
         "rejected_rows": len(all_rejects),
         "quarantine_target": quarantine_target,
+        "staged_table": staged_table_ref,
         "probed_at": common.utc_now_iso(),
     }
 
-    # Update raw_manifest in state.json (replace existing entry with same parent_id if re-probed)
     raw_manifest = [m for m in state.get("raw_manifest", []) if m.get("parent_id") != parent_id]
     raw_manifest.append(manifest_entry)
     state["raw_manifest"] = raw_manifest
@@ -599,9 +667,11 @@ def probe_inputs(
             "valid_rows": n_rows,
             "rejected_rows": len(all_rejects),
             "quarantine_target": quarantine_target,
+            "staged_table": staged_table_ref,
             "column_count": len(header),
             "columns": header,
         },
+        "pk_check": pk_check,
         "sample_size_and_tier": {
             "n_rows": n_rows,
             "n_entities": n_entities,
@@ -610,6 +680,7 @@ def probe_inputs(
             **tier_info,
         },
         "partial_period": partial_period,
+        "warnings": warnings,
         "columns": col_profiles,
     }
 
@@ -618,6 +689,7 @@ def probe_inputs(
         "valid_rows": n_rows,
         "rejected_rows": len(all_rejects),
         "quarantine_target": quarantine_target,
+        "staged_table": staged_table_ref,
         "n_eff": n_eff,
         "stat_tier": tier_info["stat_tier"],
         "is_partial_period": partial_period["is_partial_period"],
@@ -625,9 +697,8 @@ def probe_inputs(
     }
     common.save_state(ws, state)
 
-    # In Standard Mode, also write 00_raw/raw_manifest.json
     if mode == "standard":
-        rm_path = ws / "00_raw" / "raw_manifest.json"
+        rm_path = common.control_dir(ws) / "raw_manifest.json"
         rm_path.parent.mkdir(parents=True, exist_ok=True)
         rm_path.write_text(json.dumps(raw_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -642,45 +713,82 @@ def render_markdown_card(card: dict[str, Any]) -> str:
         f"# EDA Read-Only Fact Card — `{card['parent_id']}`",
         "",
         f"- **Valid Rows**: `{rs['valid_rows']}` | **Quarantined Rows**: `{rs['rejected_rows']}` ({rs['quarantine_target'] or 'none'})",
+        f"- **Staged Table**: `{rs.get('staged_table') or 'not staged (pass --stage-table)'}`",
         f"- **Effective Sample Size (`N_eff`)**: `{st['n_eff']}` ({st['n_eff_basis']}) -> **Stat Tier**: `{st['stat_tier']}`",
         f"- **Merged SHA-256**: `{card['manifest']['merged_sha256'][:16]}...` ({card['manifest']['part_count']} file(s))",
         f"- **Partial Period (`is_partial_period`)**: `{pp['is_partial_period']}`",
     ]
+    pk = card.get("pk_check")
+    if pk:
+        lines.append(
+            f"- **PK Check (`{','.join(pk['pk_cols'])}`)**: unique={pk['unique_keys']}/{pk['total_rows']}, "
+            f"duplicate_keys={pk['duplicate_key_count']} (extra_rows={pk['duplicate_extra_rows']}), null_rows={pk['null_pk_rows']}"
+        )
     for w in pp.get("warnings", []):
+        lines.append(f"  - [WARN] {w}")
+    for w in card.get("warnings", []):
         lines.append(f"  - [WARN] {w}")
     lines.extend(
         [
             "",
-            "| Column | Type | Non-Null Rate | Unique | Missing Semantics | Numeric Summary (min / med / mean / max / skew) |",
+            "| Column | Type | Non-Null Rate | Unique | Missing Semantics | Summary |",
             "| :--- | :--- | :---: | :---: | :--- | :--- |",
         ]
     )
     for col, info in card["columns"].items():
-        ns = info.get("numeric_stats")
-        num_str = (
-            f"{ns['min']} / {ns['median']} / {ns['mean']} / {ns['max']} / skew={ns['skewness']}"
-            if ns
-            else "-"
-        )
+        if info.get("numeric_stats"):
+            ns = info["numeric_stats"]
+            neg_note = f", neg={info.get('negative_count', 0)}" if info.get("negative_count", 0) > 0 else ""
+            summary_str = f"{ns['min']} / {ns['median']} / {ns['mean']} / {ns['max']} (skew={ns['skewness']}{neg_note})"
+        elif info.get("date_stats"):
+            ds = info["date_stats"]
+            summary_str = f"{ds['min_date']} .. {ds['max_date']} ({ds['parseable_count']} dates)"
+        else:
+            summary_str = "-"
         lines.append(
-            f"| `{col}` | {info['inferred_type']} | {info['non_null_rate']:.1%} | {info['unique_count']} | {info['missing_semantics']} | {num_str} |"
+            f"| `{col}` | {info['inferred_type']} | {info['non_null_rate']:.1%} | {info['unique_count']} | {info['missing_semantics']} | {summary_str} |"
         )
     return "\n".join(lines) + "\n"
 
 
+def render_summary(card: dict[str, Any]) -> str:
+    rs = card["row_summary"]
+    st = card["sample_size_and_tier"]
+    pp = card["partial_period"]
+    parts = [
+        f"[EDA OK] parent={card['parent_id']} rows={rs['valid_rows']} rejected={rs['rejected_rows']} "
+        f"enc={card['manifest']['encodings']} n_eff={st['n_eff']} ({st['stat_tier']}) partial_period={pp['is_partial_period']}"
+    ]
+    if rs.get("staged_table"):
+        parts.append(f"  staged: {rs['staged_table']}")
+    if rs.get("quarantine_target"):
+        parts.append(f"  quarantine: {rs['quarantine_target']}")
+    pk = card.get("pk_check")
+    if pk:
+        parts.append(
+            f"  pk({','.join(pk['pk_cols'])}): unique={pk['unique_keys']}/{pk['total_rows']} "
+            f"dup_keys={pk['duplicate_key_count']} null={pk['null_pk_rows']}"
+        )
+    for w in card.get("warnings", []):
+        parts.append(f"  [WARN] {w}")
+    return "\n".join(parts)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Read-Only EDA Probe v2 with encoding auto-detect, bad-row quarantine, chunked ingest & N_eff tiering."
+        description="Read-Only EDA Probe v2 with encoding auto-detect, bad-row quarantine, chunked ingest, PK check & N_eff tiering."
     )
     p.add_argument("--workspace", required=True, help="Workspace directory")
     p.add_argument("--input", nargs="+", required=True, help="One or more raw CSV/TSV input paths (read-only)")
     p.add_argument("--chunk-parent", default=None, help="Logical parent dataset ID for chunked ingest")
     p.add_argument("--date-col", default=None, help="Optional date column name for partial-period detection")
     p.add_argument("--entity-col", default=None, help="Optional entity column name for N_eff calculation")
+    p.add_argument("--pk-col", default=None, help="Optional primary key column (comma-separated for composite PK) to report duplicates")
     p.add_argument("--encoding", default="auto", help="Input encoding: auto (UTF-8/UTF-8-SIG/GB18030) or explicit")
     p.add_argument("--delimiter", default="auto", help="CSV delimiter: auto, ',', '\\t', ';', '|'")
     p.add_argument("--stage-table", default=None, help="Optional: also stage clean rows into workspace.sqlite staged_<name>")
     p.add_argument("--format", choices=("json", "markdown"), default="json", help="Stdout format (default: json)")
+    p.add_argument("--summary", action="store_true", help="Print concise human/Agent-readable summary instead of full JSON")
     p.add_argument("--out", default=None, help="Optional path to write full profile card JSON")
     return p
 
@@ -695,12 +803,17 @@ def main(argv: list[str] | None = None) -> int:
             chunk_parent=args.chunk_parent,
             date_col=args.date_col,
             entity_col=args.entity_col,
+            pk_col=args.pk_col,
             encoding=args.encoding,
             delimiter=args.delimiter,
             stage_table=args.stage_table,
         )
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        err = common.format_error_payload(
+            str(exc),
+            next_step="Verify --workspace is initialized via init_study.py and --input/--pk-col/--entity-col names exist in the CSV header.",
+        )
+        print(json.dumps(err, ensure_ascii=False, indent=2), file=sys.stderr)
         return 1
 
     if args.out:
@@ -708,7 +821,9 @@ def main(argv: list[str] | None = None) -> int:
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(json.dumps(card, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    if args.format == "markdown":
+    if args.summary:
+        print(render_summary(card))
+    elif args.format == "markdown":
         print(render_markdown_card(card))
     else:
         print(json.dumps(card, ensure_ascii=False, indent=2))

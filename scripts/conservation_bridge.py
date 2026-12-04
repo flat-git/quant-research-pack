@@ -3,16 +3,15 @@
 """
 S2 Mathematical Conservation Bridge (conservation_bridge.py) — L0 Pure Python Stdlib.
 
-Executes three hard mathematical conservation gates (inspired by dbt-audit-helper):
+Executes three hard mathematical conservation gates:
   1. Anti-Fan-Out Cardinality Assertion (1:1 or N:1 PK uniqueness / no M:N inflation)
   2. Row Conservation Bridge:
        N_raw == N_aligned + N_quarantined + N_dedup + N_masked - N_splits
-  3. Exact Decimal Value / Amount Conservation Bridge (default tolerance 0.01):
-       sum(V_raw) == sum(V_aligned) + delta_fx_unit_deflator + delta_commodity_pass_through
-                     + v_coupon_subsidy_rebate + v_volume_rebate_accrual
-                     + v_reversals_masked + v_excluded
+  3. Exact Decimal Value / Amount Conservation Bridge (strict tolerance bounds 0 <= tol <= 1e6,
+     canonical adjustment whitelist forbidding arbitrary plug keys):
+       sum(V_raw) == sum(V_aligned) + sum(canonical_value_adjustments)
 
-Any failed gate persists structured diagnostics and exits with code 1.
+Registers aligned/bridge artifact SHA-256 hashes in state.json for staleness detection and exits 1 on failure.
 """
 from __future__ import annotations
 
@@ -29,6 +28,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import common  # noqa: E402
+import constants  # noqa: E402
 
 
 def _normalize_pk_cols(val: Any) -> list[str]:
@@ -80,17 +80,62 @@ def _sum_decimal_col(rows: list[dict[str, Any]], col: str, label: str, allow_bla
     return total, errors
 
 
+def _validate_tolerance(raw_tol: Any) -> Decimal:
+    tol = common.to_decimal(raw_tol)
+    max_tol = Decimal(constants.BRIDGE_MAX_VALUE_TOLERANCE)
+    if tol < 0 or tol > max_tol:
+        raise ValueError(
+            f"value_tolerance={tol} is out of allowed bounds [0, {max_tol}]. "
+            "Negative or unbounded tolerances are forbidden."
+        )
+    return tol
+
+
+def _upstream_quarantine_context(state: dict[str, Any], raw_source: str) -> dict[str, Any] | None:
+    """When --raw points to sqlite://staged_*, link upstream quarantine metadata from raw_manifest."""
+    if not str(raw_source).startswith(("sqlite://staged_", "sqlite:staged_")):
+        return None
+    for entry in state.get("raw_manifest") or []:
+        if isinstance(entry, dict) and entry.get("staged_table") == raw_source:
+            return {
+                "parent_id": entry.get("parent_id"),
+                "upstream_rejected_rows": entry.get("rejected_rows", 0),
+                "quarantine_target": entry.get("quarantine_target"),
+            }
+    return None
+
+
 def run_conservation_bridge(
     workspace: Path,
     raw_source: str,
     aligned_source: str,
     spec_path: Path,
     out_path: Path | None = None,
+    require_approved: bool = False,
 ) -> dict[str, Any]:
     ws = workspace.resolve()
     state = common.load_state(ws)
     mode = state.get("mode") or common.workspace_mode(ws)
 
+    warnings: list[str] = []
+    if not state.get("spec_approved"):
+        if require_approved:
+            return {
+                "ok": False,
+                "passed": False,
+                "code": "SPEC_NOT_APPROVED",
+                "error": "Workspace study_spec.yaml has not been approved yet (spec_approved=false).",
+                "next_step": "Fill decision_question/audience/reference_version_lock in _control/study_spec.yaml and run state_and_gates.py --action approve --statement '<human confirmation>'.",
+                "violations": [{"code": "SPEC_NOT_APPROVED", "message": "spec_approved is false while --require-approved was passed"}],
+            }
+        warnings.append(
+            "SPEC_NOT_APPROVED: study_spec.yaml is not frozen yet; conservation bridge result is provisional until `state_and_gates.py --action approve` completes."
+        )
+
+    if not spec_path.is_absolute() and not spec_path.exists():
+        ws_cand = ws / spec_path
+        if ws_cand.exists():
+            spec_path = ws_cand
     spec = common.load_structured_file(spec_path)
     if not isinstance(spec, dict):
         raise ValueError(f"Bridge spec must be a JSON/YAML object: {spec_path}")
@@ -109,6 +154,7 @@ def run_conservation_bridge(
     n_splits = int(row_adj.get("n_splits", spec.get("n_splits", 0)))
 
     violations: list[dict[str, Any]] = []
+    next_steps: list[str] = []
 
     # ------------------------------------------------------------------
     # Gate 1: Anti-Fan-Out Cardinality Assertion
@@ -188,7 +234,6 @@ def run_conservation_bridge(
                     )
         else:  # N:1
             if raw_pk and not raw_has_dups and aligned_dups and n_splits == 0:
-                # Fact table had unique keys; N:1 dimension enrichment must not multiply fact keys
                 gate1_violations.append(
                     {
                         "code": "FAN_OUT_ENRICHMENT_MULTIPLICATION",
@@ -219,7 +264,6 @@ def run_conservation_bridge(
                         }
                     )
 
-    # Optional dimension-table uniqueness assertion for N:1 joins
     if spec.get("dim_source") and spec.get("dim_pk"):
         dim_pk = _normalize_pk_cols(spec.get("dim_pk"))
         _, dim_rows = common.load_rows(str(spec["dim_source"]), workspace=ws)
@@ -238,7 +282,6 @@ def run_conservation_bridge(
 
     # ------------------------------------------------------------------
     # Gate 2: Row Conservation Bridge
-    # N_raw == N_aligned + N_quarantined + N_dedup + N_masked - N_splits
     # ------------------------------------------------------------------
     reconciled_rows = n_aligned + n_quarantined + n_dedup + n_masked - n_splits
     row_residual = n_raw - reconciled_rows
@@ -254,6 +297,7 @@ def run_conservation_bridge(
                 ),
             }
         )
+        next_steps.append("Use align_apply.py to apply dedup/masking rules and auto-generate exact row_adjustments in bridge_spec.json.")
 
     # ------------------------------------------------------------------
     # Gate 3: Exact Decimal Value / Amount Conservation Bridge
@@ -264,7 +308,7 @@ def run_conservation_bridge(
 
     gate3: dict[str, Any]
     if val_col_raw and val_col_aligned:
-        tolerance = common.to_decimal(spec.get("value_tolerance", "0.01"))
+        tolerance = _validate_tolerance(spec.get("value_tolerance", constants.BRIDGE_DEFAULT_VALUE_TOLERANCE))
         sum_raw, raw_val_errs = _sum_decimal_col(raw_rows, str(val_col_raw), "raw", allow_blank_as_zero=allow_blank)
         sum_aligned, aligned_val_errs = _sum_decimal_col(
             aligned_rows, str(val_col_aligned), "aligned", allow_blank_as_zero=allow_blank
@@ -272,40 +316,44 @@ def run_conservation_bridge(
         val_parse_errs = raw_val_errs + aligned_val_errs
 
         val_adj_raw = spec.get("value_adjustments") if isinstance(spec.get("value_adjustments"), dict) else {}
-        # Support canonical bridge terms (plus any explicit custom terms)
-        canonical_keys = (
-            "delta_fx_unit_deflator",
-            "delta_fx",
-            "delta_unit_deflator",
-            "delta_commodity_pass_through",
-            "v_coupon_subsidy_rebate",
-            "v_volume_rebate_accrual",
-            "v_reversals_masked",
-            "v_excluded",
-        )
+        canonical_keys = constants.BRIDGE_CANONICAL_VALUE_ADJUSTMENTS
+        canonical_set = set(canonical_keys)
+
         adj_breakdown: dict[str, str] = {}
         adj_total = Decimal("0")
-        seen_keys: set[str] = set()
+        disallowed_keys: list[str] = []
+
         for k in canonical_keys:
             if k in val_adj_raw:
                 d_val = common.to_decimal(val_adj_raw[k])
                 adj_breakdown[k] = str(d_val)
                 adj_total += d_val
-                seen_keys.add(k)
             elif k in spec:
                 d_val = common.to_decimal(spec[k])
                 adj_breakdown[k] = str(d_val)
                 adj_total += d_val
-                seen_keys.add(k)
-        for k, v in val_adj_raw.items():
-            if k not in seen_keys:
-                d_val = common.to_decimal(v)
-                adj_breakdown[str(k)] = str(d_val)
-                adj_total += d_val
+
+        for k in val_adj_raw.keys():
+            if str(k) not in canonical_set:
+                disallowed_keys.append(str(k))
+
+        if disallowed_keys:
+            violations.append(
+                {
+                    "code": "DISALLOWED_VALUE_ADJUSTMENT_KEY",
+                    "disallowed_keys": disallowed_keys,
+                    "allowed_keys": list(canonical_keys),
+                    "message": (
+                        f"Arbitrary custom plug adjustment key(s) {disallowed_keys} are forbidden; "
+                        f"allowed canonical keys: {list(canonical_keys)}"
+                    ),
+                }
+            )
+            next_steps.append(f"Replace custom adjustment key(s) {disallowed_keys} with canonical accounting terms in {list(canonical_keys)}.")
 
         reconciled_value = sum_aligned + adj_total
         val_residual = sum_raw - reconciled_value
-        gate3_passed = (len(val_parse_errs) == 0) and (abs(val_residual) <= tolerance)
+        gate3_passed = (len(val_parse_errs) == 0) and (len(disallowed_keys) == 0) and (abs(val_residual) <= tolerance)
         if val_parse_errs:
             violations.append(
                 {
@@ -314,6 +362,11 @@ def run_conservation_bridge(
                     "samples": val_parse_errs[:10],
                 }
             )
+            if not str(raw_source).startswith(("sqlite://", "sqlite:")):
+                next_steps.append(
+                    "Raw CSV appears to contain unquarantined malformed rows. Run `eda_probe_v2.py --stage-table staged_<name>` "
+                    "first, then pass `--raw sqlite://staged_<name>` to align_apply.py and conservation_bridge.py."
+                )
         if abs(val_residual) > tolerance:
             violations.append(
                 {
@@ -337,6 +390,7 @@ def run_conservation_bridge(
             "residual": str(val_residual),
             "tolerance": str(tolerance),
             "parse_errors": val_parse_errs[:10],
+            "disallowed_keys": disallowed_keys,
         }
     else:
         gate3_passed = True
@@ -348,6 +402,8 @@ def run_conservation_bridge(
 
     overall_passed = gate1_passed and gate2_passed and gate3_passed
     now = common.utc_now_iso()
+    upstream_q = _upstream_quarantine_context(state, raw_source)
+
     report: dict[str, Any] = {
         "ok": overall_passed,
         "passed": overall_passed,
@@ -355,7 +411,9 @@ def run_conservation_bridge(
         "timestamp": now,
         "raw_source": raw_source,
         "aligned_source": aligned_source,
-        "spec_path": str(spec_path),
+        "spec_path": common.rel_path_or_str(spec_path, ws),
+        "upstream_quarantine": upstream_q,
+        "warnings": warnings,
         "gates": {
             "anti_fan_out": {
                 "passed": gate1_passed,
@@ -379,8 +437,9 @@ def run_conservation_bridge(
         },
         "violations": violations,
     }
+    if next_steps:
+        report["next_step"] = " ".join(next_steps)
 
-    # Persist to SQLite in compact mode (or whenever workspace.sqlite exists)
     if mode == "compact" or common.get_ws_db_path(ws).exists():
         conn = common.connect_ws_db(ws, init_schema=True)
         try:
@@ -392,16 +451,37 @@ def run_conservation_bridge(
         finally:
             conn.close()
 
-    # Persist JSON file in standard mode or when --out explicitly specified
     target_json = out_path
     if target_json is None and mode == "standard":
         target_json = ws / "03_aligned" / "reconciliation_bridge.json"
     if target_json is not None:
         target_json.parent.mkdir(parents=True, exist_ok=True)
         target_json.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        report["output_file"] = str(target_json)
+        rel_out = common.rel_path_or_str(target_json, ws)
+        report["output_file"] = rel_out
+        state.setdefault("artifacts", {})["reconciliation_bridge"] = {
+            "path": rel_out,
+            "sha256": common.sha256_file(target_json),
+            "status": "FRESH" if overall_passed else "FAILED",
+            "verified_at": now,
+        }
 
-    # Update state.json
+    # Register aligned file & bridge spec hashes when local files (for P0-8 check_stale)
+    if not str(aligned_source).startswith(("sqlite://", "sqlite:")):
+        ap = Path(aligned_source)
+        if not ap.is_absolute():
+            ap = ws / ap
+        if ap.exists() and ap.is_file():
+            rel_a = common.rel_path_or_str(ap, ws)
+            state.setdefault("artifacts", {})[f"aligned_{bridge_id}"] = {
+                "path": rel_a,
+                "sha256": common.sha256_file(ap),
+                "status": "FRESH" if overall_passed else "FAILED",
+                "verified_at": now,
+            }
+    if spec_path.exists() and spec_path.is_file():
+        state.setdefault("rule_hashes", {})[common.rel_path_or_str(spec_path, ws)] = common.sha256_file(spec_path)
+
     state.setdefault("gate_results", {})["conservation_bridge"] = {
         "bridge_id": bridge_id,
         "passed": overall_passed,
@@ -415,15 +495,40 @@ def run_conservation_bridge(
     return report
 
 
+def render_summary(report: dict[str, Any]) -> str:
+    status = "PASS" if report.get("passed") else "FAIL"
+    g = report.get("gates") or {}
+    rc = g.get("row_conservation") or {}
+    vc = g.get("value_conservation") or {}
+    lines = [
+        f"[CONSERVATION BRIDGE {status}] id={report.get('bridge_id')} "
+        f"rows={rc.get('n_raw')}->{rc.get('n_aligned')} (residual={rc.get('residual')}) "
+        f"val_residual={vc.get('residual', 'skipped')} violations={len(report.get('violations', []))}"
+    ]
+    for w in report.get("warnings", []):
+        lines.append(f"  [WARN] {w}")
+    for v in report.get("violations", [])[:5]:
+        lines.append(f"  [FAIL] {v.get('code')}: {v.get('message')}")
+    if report.get("next_step"):
+        lines.append(f"  next_step: {report['next_step']}")
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="S2 Mathematical Conservation Bridge: Anti-Fan-Out + Row Conservation + Exact Decimal Value Bridge."
     )
     p.add_argument("--workspace", required=True, help="Workspace directory")
-    p.add_argument("--raw", required=True, help="Raw dataset path (CSV/JSON) or sqlite://table_name")
+    p.add_argument("--raw", required=True, help="Raw/staged dataset path (CSV/JSON) or sqlite://table_name")
     p.add_argument("--aligned", required=True, help="Aligned dataset path (CSV/JSON) or sqlite://table_name")
     p.add_argument("--spec", required=True, help="Bridge specification JSON or YAML file")
     p.add_argument("--out", default=None, help="Optional output path for reconciliation_bridge.json")
+    p.add_argument(
+        "--require-approved",
+        action="store_true",
+        help="Fail with exit 1 if _control/study_spec.yaml has not been approved yet",
+    )
+    p.add_argument("--summary", action="store_true", help="Print concise summary instead of full JSON")
     return p
 
 
@@ -437,13 +542,22 @@ def main(argv: list[str] | None = None) -> int:
             aligned_source=args.aligned,
             spec_path=Path(args.spec),
             out_path=Path(args.out) if args.out else None,
+            require_approved=args.require_approved,
         )
     except Exception as exc:
-        print(json.dumps({"ok": False, "passed": False, "error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        err = common.format_error_payload(
+            str(exc),
+            next_step="Verify --raw/--aligned sources exist, value_tolerance is in [0, 1e6], and value_adjustments only use canonical keys.",
+            passed=False,
+        )
+        print(json.dumps(err, ensure_ascii=False, indent=2), file=sys.stderr)
         return 1
 
-    print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report["passed"] else 1
+    if args.summary:
+        print(render_summary(report))
+    else:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report.get("passed") else 1
 
 
 if __name__ == "__main__":

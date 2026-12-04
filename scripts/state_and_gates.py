@@ -1,29 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-State Machine & 8 Declarative Gate Primitives Engine (state_and_gates.py) — L0 Pure Python Stdlib.
+State Machine Controller (state_and_gates.py) — L0 Pure Python Stdlib.
 
-Zero domain filename hardcoding: every check executes declaratively from
-`_control/study_spec.yaml`, `_control/state.json`, optional `--gates-input`, and optional `--data`.
-
-Actions:
-  - approve:            Rejects rubber-stamp phrases, freezes spec_sha256, statement, and reference_version_lock
-  - record_acquisition: Validates new material inside acquisition_scope whitelist without breaking spec_sha256
-  - check_stale:        Rehashes spec/inputs/scripts/rules & checks reference_version_lock drift; marks STALE + exit 1
-  - check_gates:        Executes the 8 declarative gate primitives (including cross_period_jump_guard >3x,
-                        implied_denominator_reconciler >5% -> TRIGGER_T2_REQUIRED, weakest_evidence_cap,
-                        hard_rule_before_opt_guard with BOM DFS, PII leak scan, low_n_guard); any blocker -> exit 1
+Delegates the 8 declarative gate primitives to `gates_engine.py` and manages:
+  - approve:            Rejects rubber-stamp phrases AND unreplaced TBD/TODO/YYYY-MM-DD placeholders,
+                        freezes spec_sha256, statement, and reference_version_lock.
+  - record_acquisition: Validates new material inside acquisition_scope whitelist without breaking spec_sha256.
+  - check_stale:        Verifies spec, inputs/scripts/rules, reference_version_lock, registered artifacts
+                        (factsheet/report.md/report.html/aligned/reconciliation_bridge), and audit_report hashes;
+                        marks STALE + exit 1 on any post-audit drift.
+  - check_gates:        Executes declarative gates via gates_engine.py (never emits false-green when 0 checks ran).
 """
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import errno
 import json
 import re
 import sys
-from collections import Counter, defaultdict
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,50 +28,28 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import common  # noqa: E402
+import constants  # noqa: E402
+import gates_engine  # noqa: E402
 
-# PII detection patterns (strict, zero external deps)
-_CN_MOBILE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
-_CN_ID_RE = re.compile(
-    r"(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)"
-)
-_EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+-])")
+# Re-export gate helpers for backwards compatibility with existing callers & tests
+ALL_GATE_NAMES = gates_engine.ALL_GATE_NAMES
+_gate_low_n = gates_engine._gate_low_n
+_scan_text_for_pii = gates_engine._scan_text_for_pii
+_bom_dfs_rollup = gates_engine._bom_dfs_rollup
+_eval_cmp = gates_engine._eval_cmp
+_normalize_json_value = common.normalize_json_value
 
-_LOW_N_LT15_FORBIDDEN = frozenset(
-    {
-        "split_sample",
-        "split-sample",
-        "permutation_test",
-        "permutation",
-        "dowhy",
-        "high_dim_sca",
-        "sca_high_dim",
-        "causal_inference",
-        "propensity_score",
-        "psm",
-        "did_asymptotic",
-    }
-)
-
-_LOW_N_15_29_FORBIDDEN = frozenset(
-    {
-        "split_sample",
-        "split-sample",
-        "dowhy",
-        "asymptotic_causal",
-        "causal_inference",
-    }
+_PLACEHOLDER_VALUE_RE = re.compile(
+    r"(?i:\b(?:TBD|TODO)\b)|待定|YYYY-MM-DD|YYYY-QN|REQUIRED_AT_S\d+|<[^<>]{1,40}>"
 )
 
 
-def _normalize_json_value(obj: Any) -> Any:
-    """Recursively convert date/datetime scalars (e.g. from PyYAML safe_load) to ISO strings."""
-    if isinstance(obj, (dt.datetime, dt.date)):
-        return obj.isoformat()
-    if isinstance(obj, dict):
-        return {str(k): _normalize_json_value(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_normalize_json_value(v) for v in obj]
-    return obj
+def _is_readonly_os_error(exc: OSError) -> bool:
+    return isinstance(exc, PermissionError) or getattr(exc, "errno", None) in (
+        errno.EACCES,
+        errno.EPERM,
+        errno.EROFS,
+    )
 
 
 def _valid_http_url(url: str) -> tuple[bool, str]:
@@ -118,6 +91,29 @@ def _parse_kv_or_json(items: list[str] | None) -> dict[str, Any]:
     return out
 
 
+def _find_spec_placeholders(spec: dict[str, Any], merged_ref_lock: dict[str, Any]) -> list[dict[str, str]]:
+    """Detect unfilled TBD/TODO or template placeholders (YYYY-MM-DD, REQUIRED_AT_S1, etc.) before approve."""
+    issues: list[dict[str, str]] = []
+    for fld in ("decision_question", "audience"):
+        val = str(spec.get(fld) or "").strip()
+        if not val or _PLACEHOLDER_VALUE_RE.search(val):
+            issues.append({"field": fld, "value": val, "reason": "Empty or contains TBD/TODO placeholder"})
+
+    def _scan_lock(obj: Any, prefix: str) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                _scan_lock(v, f"{prefix}.{k}")
+        elif isinstance(obj, list):
+            for idx, v in enumerate(obj):
+                _scan_lock(v, f"{prefix}[{idx}]")
+        elif isinstance(obj, str):
+            if _PLACEHOLDER_VALUE_RE.search(obj):
+                issues.append({"field": prefix, "value": obj, "reason": "Contains unfilled template placeholder"})
+
+    _scan_lock(merged_ref_lock, "reference_version_lock")
+    return issues
+
+
 # ---------------------------------------------------------------------------
 # Action 1: approve
 # ---------------------------------------------------------------------------
@@ -136,25 +132,41 @@ def action_approve(
 
     if common.is_rubber_stamp_approval(statement):
         return (
-            {
-                "ok": False,
-                "action": "approve",
-                "code": "RUBBER_STAMP_APPROVAL_REJECTED",
-                "error": (
-                    f"Approval statement {statement!r} rejected as non-substantive rubber-stamp filler. "
-                    "Provide a concrete substantive confirmation naming scope/metrics/criteria."
-                ),
-            },
+            common.format_error_payload(
+                f"Approval statement {statement!r} rejected as non-substantive rubber-stamp filler. "
+                "Provide a concrete substantive confirmation naming scope/metrics/criteria.",
+                next_step="Re-run with --statement quoting the human's concrete approval (scope, metrics, version lock).",
+                code="RUBBER_STAMP_APPROVAL_REJECTED",
+                action="approve",
+            ),
             1,
         )
 
     merged_ref_lock: dict[str, Any] = {}
     if isinstance(spec.get("reference_version_lock"), dict):
-        merged_ref_lock.update(_normalize_json_value(spec["reference_version_lock"]))
-    overrides = _normalize_json_value(_parse_kv_or_json(ref_lock_overrides))
+        merged_ref_lock.update(common.normalize_json_value(spec["reference_version_lock"]))
+    overrides = common.normalize_json_value(_parse_kv_or_json(ref_lock_overrides))
     if overrides:
         merged_ref_lock.update(overrides)
         spec["reference_version_lock"] = merged_ref_lock
+
+    # P0-9: Reject approval when study_spec.yaml still has TBD/TODO or YYYY-MM-DD template placeholders
+    placeholder_issues = _find_spec_placeholders(spec, merged_ref_lock)
+    if placeholder_issues:
+        return (
+            common.format_error_payload(
+                f"Cannot approve study_spec.yaml with {len(placeholder_issues)} unfilled placeholder(s).",
+                next_step=(
+                    "Edit _control/study_spec.yaml to fill concrete `decision_question`, `audience`, and "
+                    "replace all `YYYY-MM-DD`/`REQUIRED_AT_S1` fields in `reference_version_lock` "
+                    "(or pass --ref-lock key=value overrides), then re-run --action approve."
+                ),
+                code="SPEC_CONTAINS_PLACEHOLDERS",
+                action="approve",
+                placeholder_violations=placeholder_issues,
+            ),
+            1,
+        )
 
     now = common.utc_now_iso()
     spec["approval"] = {
@@ -181,7 +193,6 @@ def action_approve(
         state["current_stage"] = "S3-B" if state.get("track") == "B" else "S3-A"
     common.save_state(ws, state)
 
-    # Append verbatim record to abandoned_and_decisions.md
     decisions_path = common.control_dir(ws) / "abandoned_and_decisions.md"
     if decisions_path.exists():
         safe_stmt = statement.strip().replace("\n", " ").replace("|", "\\|")
@@ -228,16 +239,15 @@ def action_record_acquisition(
     scope = spec.get("acquisition_scope")
     if not scope:
         return (
-            {
-                "ok": False,
-                "action": "record_acquisition",
-                "code": "ACQUISITION_SCOPE_NOT_DEFINED",
-                "error": "study_spec.yaml has no acquisition_scope whitelist defined.",
-            },
+            common.format_error_payload(
+                "study_spec.yaml has no acquisition_scope whitelist defined.",
+                next_step="Define acquisition_scope.allowed_categories/allowed_domains/allowed_path_prefixes in _control/study_spec.yaml.",
+                code="ACQUISITION_SCOPE_NOT_DEFINED",
+                action="record_acquisition",
+            ),
             1,
         )
 
-    # Normalize acquisition_scope (dict or list of allowed category strings)
     if isinstance(scope, list):
         allowed_categories = [str(x).strip() for x in scope if str(x).strip()]
         allowed_domains: list[str] = []
@@ -248,12 +258,12 @@ def action_record_acquisition(
         allowed_prefixes = [str(x).strip() for x in (scope.get("allowed_path_prefixes") or []) if str(x).strip()]
     else:
         return (
-            {
-                "ok": False,
-                "action": "record_acquisition",
-                "code": "INVALID_ACQUISITION_SCOPE",
-                "error": f"Invalid acquisition_scope type: {type(scope).__name__}",
-            },
+            common.format_error_payload(
+                f"Invalid acquisition_scope type: {type(scope).__name__}",
+                next_step="Ensure acquisition_scope in _control/study_spec.yaml is a mapping or list.",
+                code="INVALID_ACQUISITION_SCOPE",
+                action="record_acquisition",
+            ),
             1,
         )
 
@@ -283,10 +293,7 @@ def action_record_acquisition(
         if not p.exists() or not p.is_file():
             violations.append(f"Acquisition file not found: {file_path}")
         else:
-            try:
-                rel_key = str(p.relative_to(ws)).replace("\\", "/")
-            except ValueError:
-                rel_key = str(p)
+            rel_key = common.rel_path_or_str(p, ws)
             if allowed_prefixes:
                 if not any(rel_key.startswith(pref.rstrip("/") + "/") or rel_key == pref for pref in allowed_prefixes):
                     violations.append(
@@ -296,17 +303,17 @@ def action_record_acquisition(
 
     if violations:
         return (
-            {
-                "ok": False,
-                "action": "record_acquisition",
-                "code": "ACQUISITION_OUT_OF_SCOPE",
-                "source_id": source_id,
-                "violations": violations,
-            },
+            common.format_error_payload(
+                "Acquisition violates study_spec.yaml acquisition_scope whitelist.",
+                next_step="Use an allowed category/domain/path prefix or re-approve updated acquisition_scope in study_spec.yaml.",
+                code="ACQUISITION_OUT_OF_SCOPE",
+                action="record_acquisition",
+                source_id=source_id,
+                violations=violations,
+            ),
             1,
         )
 
-    # Record acquisition in state.json ONLY — study_spec.yaml and spec_sha256 stay untouched!
     now = common.utc_now_iso()
     entry = {
         "source_id": source_id,
@@ -334,16 +341,46 @@ def action_record_acquisition(
 
 
 # ---------------------------------------------------------------------------
-# Action 3: check_stale
+# Action 3: check_stale (including P0-8 artifact & post-audit tamper detection)
 # ---------------------------------------------------------------------------
 
 
-def _is_readonly_os_error(exc: OSError) -> bool:
-    return isinstance(exc, PermissionError) or getattr(exc, "errno", None) in (
-        errno.EACCES,
-        errno.EPERM,
-        errno.EROFS,
-    )
+def _resolve_workspace_asset(ws: Path, raw_path: str) -> Path:
+    p = Path(raw_path)
+    if p.is_absolute():
+        return p
+    return ws / p
+
+
+def _load_relay_manifest_files(ws: Path) -> set[str] | None:
+    """Return declared member paths from _control/relay_manifest.json if present."""
+    marker = common.control_dir(ws) / constants.RELAY_MANIFEST_NAME
+    if not marker.exists():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        files = data.get("files") if isinstance(data, dict) else None
+        if isinstance(files, dict):
+            return {str(k).replace("\\", "/") for k in files.keys()}
+    except Exception:
+        return set()
+    return set()
+
+
+def _is_raw_or_unpacked_omitted_asset(asset_key: str, bucket_name: str, relay_files: set[str] | None) -> bool:
+    """Decide whether a missing file is intentionally omitted by pack_relay (e.g. 00_raw/* or raw input/aligned tables)."""
+    norm = str(asset_key).replace("\\", "/").lstrip("./")
+    if relay_files is not None and norm in relay_files:
+        return False
+    if norm.startswith("00_raw/") or "/00_raw/" in norm:
+        return True
+    if bucket_name == "input_hashes":
+        return True
+    if bucket_name == "artifacts":
+        # Relay bundles intentionally omit large aligned CSV tables while carrying reconciliation_bridge.json
+        if norm.startswith("03_aligned/") and not norm.endswith("reconciliation_bridge.json"):
+            return True
+    return False
 
 
 def evaluate_staleness(
@@ -351,17 +388,26 @@ def evaluate_staleness(
     current_ref_lock: dict[str, Any] | None = None,
     update_state: bool = True,
     return_ro_flag: bool = False,
+    check_artifacts: bool = True,
+    relay_mode: bool = False,
+    not_in_relay_out: list[dict[str, Any]] | None = None,
 ) -> Any:
-    """Return (is_stale, reasons) [or (is_stale, reasons, read_only_fallback) if return_ro_flag=True].
+    """Detect spec, input/script/rule, version-lock, and post-compile/post-audit artifact drift.
 
-    Optionally marks state.json & audit_report.json as STALE; degrades cleanly under read-only sandboxes.
+    In relay mode (explicit `--relay-mode` or detected `_control/relay_manifest.json`), omitted raw inputs
+    under `00_raw/` are recorded with `status: "not_in_relay"` instead of `UPSTREAM_ASSET_MISSING`, while
+    every file present in the relay bundle is still strictly SHA-256 verified.
     """
     ws = workspace.resolve()
     spec_path = common.control_dir(ws) / "study_spec.yaml"
     spec = common.load_spec(ws)
     state = common.load_state(ws)
 
+    relay_files = _load_relay_manifest_files(ws)
+    effective_relay = relay_mode or (relay_files is not None)
+
     reasons: list[dict[str, Any]] = []
+    not_in_relay: list[dict[str, Any]] = []
 
     # 1. Spec hash drift
     if state.get("spec_approved") and state.get("spec_sha256"):
@@ -382,18 +428,25 @@ def evaluate_staleness(
         if not isinstance(bucket, dict):
             continue
         for asset_key, expected_sha in bucket.items():
-            p = Path(asset_key)
-            if not p.is_absolute():
-                p = ws / p
+            p = _resolve_workspace_asset(ws, str(asset_key))
             if not p.exists():
-                reasons.append(
-                    {
-                        "code": "UPSTREAM_ASSET_MISSING",
-                        "bucket": bucket_name,
-                        "asset": asset_key,
-                        "expected": expected_sha,
-                    }
-                )
+                if effective_relay and _is_raw_or_unpacked_omitted_asset(str(asset_key), bucket_name, relay_files):
+                    not_in_relay.append(
+                        {
+                            "bucket": bucket_name,
+                            "asset": asset_key,
+                            "status": "not_in_relay",
+                        }
+                    )
+                else:
+                    reasons.append(
+                        {
+                            "code": "UPSTREAM_ASSET_MISSING",
+                            "bucket": bucket_name,
+                            "asset": asset_key,
+                            "expected": expected_sha,
+                        }
+                    )
             else:
                 actual_sha = common.sha256_file(p)
                 if actual_sha != expected_sha:
@@ -410,10 +463,10 @@ def evaluate_staleness(
     # 3. External reference_version_lock drift
     frozen_lock = state.get("reference_version_lock") or {}
     if isinstance(frozen_lock, dict) and frozen_lock:
-        frozen_norm = _normalize_json_value(frozen_lock)
+        frozen_norm = common.normalize_json_value(frozen_lock)
         raw_spec_lock = spec.get("reference_version_lock")
-        spec_lock = _normalize_json_value(raw_spec_lock) if isinstance(raw_spec_lock, dict) else {}
-        curr_lock = _normalize_json_value(current_ref_lock) if isinstance(current_ref_lock, dict) else None
+        spec_lock = common.normalize_json_value(raw_spec_lock) if isinstance(raw_spec_lock, dict) else {}
+        curr_lock = common.normalize_json_value(current_ref_lock) if isinstance(current_ref_lock, dict) else None
         for k, expected_v in frozen_norm.items():
             if k in spec_lock and spec_lock[k] != expected_v:
                 reasons.append(
@@ -444,6 +497,94 @@ def evaluate_staleness(
                         }
                     )
 
+    # 4. P0-8: Registered artifacts & post-audit tamper detection (report.md, report.html, factsheet.json, aligned/*, bridge)
+    if check_artifacts:
+        artifacts = state.get("artifacts") or {}
+        if isinstance(artifacts, dict):
+            for art_key, art_val in artifacts.items():
+                if not isinstance(art_val, dict):
+                    continue
+                art_path_raw = art_val.get("path")
+                expected_sha = art_val.get("sha256")
+                if not art_path_raw or not expected_sha:
+                    continue
+                p = _resolve_workspace_asset(ws, str(art_path_raw))
+                if not p.exists():
+                    if effective_relay and _is_raw_or_unpacked_omitted_asset(str(art_path_raw), "artifacts", relay_files):
+                        not_in_relay.append(
+                            {
+                                "bucket": "artifacts",
+                                "artifact": art_key,
+                                "asset": str(art_path_raw),
+                                "status": "not_in_relay",
+                            }
+                        )
+                    else:
+                        reasons.append(
+                            {
+                                "code": "ARTIFACT_MISSING",
+                                "artifact": art_key,
+                                "asset": str(art_path_raw),
+                                "expected": expected_sha,
+                            }
+                        )
+                else:
+                    actual_sha = common.sha256_file(p)
+                    if actual_sha != expected_sha:
+                        reasons.append(
+                            {
+                                "code": "ARTIFACT_HASH_DRIFT",
+                                "artifact": art_key,
+                                "asset": str(art_path_raw),
+                                "expected": expected_sha,
+                                "actual": actual_sha,
+                            }
+                        )
+
+        # Cross-check audit_report.json recorded report_sha256 & factsheet_sha256 against live files on disk
+        audit_path = ws / "04_analysis" / "audit_report.json"
+        if audit_path.exists():
+            try:
+                audit_data = json.loads(audit_path.read_text(encoding="utf-8"))
+            except Exception:
+                audit_data = None
+            if isinstance(audit_data, dict):
+                for sha_key, path_key, default_rel, err_code in (
+                    ("report_sha256", "report_path", "05_delivery/report.md", "REPORT_MODIFIED_AFTER_AUDIT"),
+                    ("factsheet_sha256", "factsheet_path", "04_analysis/factsheet.json", "FACTSHEET_MODIFIED_AFTER_AUDIT"),
+                ):
+                    rec_sha = audit_data.get(sha_key)
+                    if not rec_sha:
+                        continue
+                    raw_target = audit_data.get(path_key) or default_rel
+                    target_p = _resolve_workspace_asset(ws, str(raw_target))
+                    if not target_p.exists():
+                        fallback_p = ws / default_rel
+                        if fallback_p.exists():
+                            target_p = fallback_p
+                    if not target_p.exists():
+                        reasons.append(
+                            {
+                                "code": "AUDITED_ASSET_MISSING",
+                                "asset": str(raw_target),
+                                "expected": rec_sha,
+                            }
+                        )
+                    else:
+                        live_sha = common.sha256_file(target_p)
+                        if live_sha != rec_sha:
+                            reasons.append(
+                                {
+                                    "code": err_code,
+                                    "asset": common.rel_path_or_str(target_p, ws),
+                                    "expected": rec_sha,
+                                    "actual": live_sha,
+                                }
+                            )
+
+    if not_in_relay_out is not None:
+        not_in_relay_out.extend(not_in_relay)
+
     is_stale = len(reasons) > 0
     read_only_fallback = not update_state
     if update_state:
@@ -452,10 +593,9 @@ def evaluate_staleness(
         if is_stale:
             artifacts = state.get("artifacts") or {}
             if isinstance(artifacts, dict):
-                for art_key, art_val in artifacts.items():
+                for art_val in artifacts.values():
                     if isinstance(art_val, dict):
                         art_val["status"] = "STALE"
-            # Mark existing audit_report.json as STALE
             audit_path = ws / "04_analysis" / "audit_report.json"
             if audit_path.exists():
                 try:
@@ -487,560 +627,38 @@ def action_check_stale(
     workspace: Path,
     ref_lock_args: list[str] | None = None,
     read_only: bool = False,
+    relay_mode: bool = False,
 ) -> tuple[dict[str, Any], int]:
+    ws = workspace.resolve()
+    effective_relay = relay_mode or (common.control_dir(ws) / constants.RELAY_MANIFEST_NAME).exists()
     current_lock = _parse_kv_or_json(ref_lock_args) if ref_lock_args else None
+    not_in_relay: list[dict[str, Any]] = []
     is_stale, reasons, ro_fallback = evaluate_staleness(
-        workspace,
+        ws,
         current_ref_lock=current_lock,
         update_state=not read_only,
         return_ro_flag=True,
+        relay_mode=effective_relay,
+        not_in_relay_out=not_in_relay,
     )
     res: dict[str, Any] = {
         "ok": not is_stale,
         "action": "check_stale",
         "stale": is_stale,
+        "relay_mode": effective_relay,
         "reason_count": len(reasons),
         "reasons": reasons,
     }
+    if not_in_relay:
+        res["not_in_relay"] = not_in_relay
+    if is_stale:
+        res["next_step"] = (
+            "Upstream assets, spec, version lock, or compiled artifacts drifted. "
+            "Re-run upstream computation/compile_report.py and re-verify via verify_factsheet_v2.py."
+        )
     if ro_fallback:
         res["read_only_fallback"] = True
     return res, (1 if is_stale else 0)
-
-
-# ---------------------------------------------------------------------------
-# Action 4: check_gates (8 Declarative Gate Primitives)
-# ---------------------------------------------------------------------------
-
-
-def _eval_cmp(lhs: Any, op: str, rhs: Any) -> bool:
-    op_clean = op.strip().lower()
-    if op_clean == "==":
-        return lhs == rhs or str(lhs).strip().lower() == str(rhs).strip().lower()
-    if op_clean == "!=":
-        return not _eval_cmp(lhs, "==", rhs)
-    if op_clean == "in":
-        return lhs in (rhs if isinstance(rhs, (list, tuple, set)) else [rhs])
-    if op_clean == "not_in":
-        return not _eval_cmp(lhs, "in", rhs)
-    # Numeric comparison via Decimal
-    d_lhs = common.to_decimal(lhs)
-    d_rhs = common.to_decimal(rhs)
-    if op_clean == "<=":
-        return d_lhs <= d_rhs
-    if op_clean == "<":
-        return d_lhs < d_rhs
-    if op_clean == ">=":
-        return d_lhs >= d_rhs
-    if op_clean == ">":
-        return d_lhs > d_rhs
-    raise ValueError(f"Unsupported hard-rule operator: {op!r}")
-
-
-def _bom_dfs_rollup(root_id: str, bom_edges: list[dict[str, Any]]) -> dict[str, Decimal]:
-    """Pure-dict DFS BOM rollup: returns {substance_or_leaf: max_effective_pct} for root_id."""
-    adj: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for edge in bom_edges:
-        parent = str(edge.get("parent", "")).strip()
-        if parent:
-            adj[parent].append(edge)
-
-    results: dict[str, Decimal] = {}
-    visiting: set[str] = set()
-
-    def _dfs(node: str, mult: Decimal) -> None:
-        if node in visiting:
-            raise ValueError(f"Cycle detected in BOM graph at node {node!r}")
-        visiting.add(node)
-        for edge in adj.get(node, []):
-            child = str(edge.get("child", "")).strip()
-            weight = common.to_decimal(edge.get("weight_share", 1))
-            if edge.get("substance") is not None and edge.get("concentration_pct") is not None:
-                sub = str(edge["substance"]).strip()
-                conc = common.to_decimal(edge["concentration_pct"])
-                # Under REACH Article 33 ("Once an Article, Always an Article"), track max article concentration
-                # AND weighted concentration if requested; default uses article-level max (conservative!)
-                eff = conc if edge.get("article_level", True) else (conc * mult * weight)
-                if sub not in results or eff > results[sub]:
-                    results[sub] = eff
-            if child:
-                _dfs(child, mult * weight)
-        visiting.remove(node)
-
-    _dfs(root_id, Decimal("1"))
-    return results
-
-
-def _gate_schema_and_pk(data_cols: list[str], data_rows: list[dict[str, Any]], cfg: dict[str, Any]) -> dict[str, Any]:
-    violations: list[dict[str, Any]] = []
-    req_cols = cfg.get("required_columns") or []
-    pk_cols = cfg.get("pk_columns") or []
-    if isinstance(pk_cols, str):
-        pk_cols = [c.strip() for c in pk_cols.split(",") if c.strip()]
-
-    if req_cols and data_cols:
-        missing = [c for c in req_cols if c not in data_cols]
-        if missing:
-            violations.append({"code": "MISSING_REQUIRED_COLUMNS", "missing": missing})
-    elif req_cols and not data_cols:
-        violations.append({"code": "NO_DATA_FOR_SCHEMA_CHECK", "required_columns": req_cols})
-
-    if pk_cols and data_rows:
-        missing_pk = [c for c in pk_cols if c not in data_cols]
-        if missing_pk:
-            violations.append({"code": "MISSING_PK_COLUMNS", "missing": missing_pk})
-        else:
-            seen: Counter[tuple[str, ...]] = Counter()
-            null_rows = 0
-            for r in data_rows:
-                vals = [str(r.get(c, "") or "").strip() for c in pk_cols]
-                if any(v == "" for v in vals):
-                    null_rows += 1
-                seen[tuple(vals)] += 1
-            dups = {str(k): v for k, v in seen.items() if v > 1}
-            if null_rows > 0:
-                violations.append({"code": "PK_NULL_VALUES", "count": null_rows})
-            if dups:
-                violations.append(
-                    {"code": "PK_DUPLICATE_VALUES", "count": len(dups), "samples": dict(list(dups.items())[:10])}
-                )
-
-    return {"passed": len(violations) == 0, "violations": violations}
-
-
-def _gate_missing_semantics(data_cols: list[str], data_rows: list[dict[str, Any]], cfg: dict[str, Any]) -> dict[str, Any]:
-    violations: list[dict[str, Any]] = []
-    na_tokens = {"na", "n/a", "null", "none", "nan", "-", "--", "未知", "暂无", "未披露", "not_found", "explicitly_absent"}
-
-    # Check declarative flags (e.g., capability matrix conflating not_found with 0)
-    for item in cfg.get("missing_checks") or []:
-        if not isinstance(item, dict):
-            continue
-        if item.get("not_found_filled_as_zero") is True:
-            violations.append(
-                {
-                    "code": "NOT_FOUND_CONFLATED_WITH_ZERO",
-                    "field": item.get("field"),
-                    "message": "not_found / missing disclosure must never be imputed as numeric 0",
-                }
-            )
-        max_rate = item.get("max_null_rate")
-        obs_rate = item.get("observed_null_rate")
-        if max_rate is not None and obs_rate is not None and float(obs_rate) > float(max_rate):
-            violations.append(
-                {
-                    "code": "NULL_RATE_EXCEEDED",
-                    "field": item.get("field"),
-                    "observed": obs_rate,
-                    "max_allowed": max_rate,
-                }
-            )
-
-    # Check tabular data if supplied + max_null_rate configured
-    max_null_rate = cfg.get("max_null_rate")
-    check_cols = cfg.get("missing_check_columns") or data_cols
-    if data_rows and check_cols:
-        total = len(data_rows)
-        for col in check_cols:
-            if col not in data_cols:
-                continue
-            nulls = 0
-            for r in data_rows:
-                s = str(r.get(col, "") or "").strip()
-                if s == "" or s.lower() in na_tokens:
-                    nulls += 1
-            rate = nulls / total
-            if max_null_rate is not None and rate > float(max_null_rate):
-                violations.append(
-                    {
-                        "code": "COLUMN_NULL_RATE_EXCEEDED",
-                        "column": col,
-                        "null_rate": round(rate, 4),
-                        "max_null_rate": max_null_rate,
-                    }
-                )
-
-    return {"passed": len(violations) == 0, "violations": violations}
-
-
-def _gate_denominator_and_coverage(cfg: dict[str, Any]) -> dict[str, Any]:
-    violations: list[dict[str, Any]] = []
-    triggers: list[str] = []
-
-    min_cov = float(cfg.get("min_coverage", 0.85))
-    jump_threshold = common.to_decimal(cfg.get("cross_period_jump_threshold", "3.0"))
-    denom_tol = common.to_decimal(cfg.get("implied_denominator_tolerance", "0.05"))
-
-    # 1. Coverage & CRn/HHI guard
-    for cov in cfg.get("coverage_checks") or []:
-        if not isinstance(cov, dict):
-            continue
-        ratio = float(cov.get("coverage_ratio", 1.0))
-        req_min = float(cov.get("min_coverage", min_cov))
-        claims_conc = bool(cov.get("claims_crn_or_hhi", False))
-        if ratio < req_min:
-            if claims_conc:
-                violations.append(
-                    {
-                        "code": "INSUFFICIENT_COVERAGE_FOR_CRN_HHI",
-                        "metric": cov.get("metric"),
-                        "coverage_ratio": ratio,
-                        "min_coverage": req_min,
-                        "message": "Coverage below threshold: forbidden to claim market-wide CRn/HHI",
-                    }
-                )
-            elif cov.get("blocker", True):
-                violations.append(
-                    {
-                        "code": "COVERAGE_BELOW_THRESHOLD",
-                        "metric": cov.get("metric"),
-                        "coverage_ratio": ratio,
-                        "min_coverage": req_min,
-                    }
-                )
-
-    # 2. Non-positive denominator ratio guard
-    for ratio_chk in cfg.get("ratio_checks") or []:
-        if not isinstance(ratio_chk, dict):
-            continue
-        denom = common.to_decimal(ratio_chk.get("denominator", 1))
-        if denom <= 0:
-            violations.append(
-                {
-                    "code": "NON_POSITIVE_DENOMINATOR",
-                    "metric": ratio_chk.get("metric"),
-                    "denominator": str(denom),
-                    "message": "Denominator <= 0: forbidden to compute percentage/ratio",
-                }
-            )
-
-    # 3. cross_period_jump_guard (>3x blocks CAGR / trend extrapolation)
-    for series in cfg.get("period_series") or []:
-        if not isinstance(series, dict):
-            continue
-        metric_name = str(series.get("metric", "unnamed_metric"))
-        periods = series.get("periods") or []
-        threshold = common.to_decimal(series.get("jump_threshold", jump_threshold))
-        boundary_doc = bool(series.get("boundary_change_documented", False))
-        dual_restated = bool(series.get("dual_restated_series", False))
-        attempts_cagr = bool(series.get("attempts_cagr", True))
-
-        for i in range(1, len(periods)):
-            p_prev = periods[i - 1]
-            p_curr = periods[i]
-            v_prev = common.to_decimal(p_prev.get("value", 0))
-            v_curr = common.to_decimal(p_curr.get("value", 0))
-            if v_prev <= 0 or v_curr <= 0:
-                continue
-            ratio = max(v_prev, v_curr) / min(v_prev, v_curr)
-            if ratio > threshold:
-                if attempts_cagr or not (boundary_doc and dual_restated):
-                    violations.append(
-                        {
-                            "code": "CROSS_PERIOD_JUMP_BLOCKER",
-                            "metric": metric_name,
-                            "from_period": p_prev.get("period"),
-                            "to_period": p_curr.get("period"),
-                            "from_value": str(v_prev),
-                            "to_value": str(v_curr),
-                            "jump_ratio": str(round(ratio, 4)),
-                            "threshold": str(threshold),
-                            "message": (
-                                f"Cross-period jump {round(ratio, 2)}x > {threshold}x detected on {metric_name}: "
-                                "CAGR/trend extrapolation blocked until boundary change is documented with restated dual series."
-                            ),
-                        }
-                    )
-
-    # 4. implied_denominator_reconciler (>5% deviation -> TRIGGER_T2_REQUIRED regardless of 99% confidence!)
-    for chk in cfg.get("intensity_checks") or []:
-        if not isinstance(chk, dict):
-            continue
-        entity = str(chk.get("entity", "unnamed"))
-        metric_name = str(chk.get("metric", "intensity"))
-        total_v = common.to_decimal(chk["total_amount"])
-        intensity_v = common.to_decimal(chk["intensity"])
-        ref_denom = common.to_decimal(chk["ref_denominator"])
-        tol = common.to_decimal(chk.get("tolerance", denom_tol))
-        reconciled = bool(chk.get("dual_denominator_reconciled", False))
-        reported_conf = chk.get("confidence")
-
-        if intensity_v == 0 or ref_denom == 0:
-            violations.append(
-                {
-                    "code": "IMPLIED_DENOMINATOR_ZERO_DIVISOR",
-                    "entity": entity,
-                    "metric": metric_name,
-                }
-            )
-            continue
-
-        implied_denom = total_v / intensity_v
-        rel_diff = abs(implied_denom - ref_denom) / abs(ref_denom)
-        if rel_diff > tol and not reconciled:
-            triggers.append("TRIGGER_T2_REQUIRED")
-            violations.append(
-                {
-                    "code": "IMPLIED_DENOMINATOR_MISMATCH",
-                    "trigger": "TRIGGER_T2_REQUIRED",
-                    "entity": entity,
-                    "metric": metric_name,
-                    "reported_confidence": reported_conf,
-                    "implied_denominator": str(round(implied_denom, 4)),
-                    "ref_denominator": str(ref_denom),
-                    "relative_deviation": str(round(rel_diff, 4)),
-                    "tolerance": str(tol),
-                    "message": (
-                        f"Implied denominator ({round(implied_denom, 2)}) deviates from reference denominator "
-                        f"({ref_denom}) by {round(rel_diff * 100, 2)}% > {round(tol * 100, 2)}%: "
-                        "TRIGGER_T2_REQUIRED (overrides high confidence score)."
-                    ),
-                }
-            )
-
-    return {"passed": len(violations) == 0, "triggers": sorted(set(triggers)), "violations": violations}
-
-
-def _gate_weakest_evidence_cap(cfg: dict[str, Any]) -> dict[str, Any]:
-    violations: list[dict[str, Any]] = []
-    for claim in cfg.get("claims") or []:
-        if not isinstance(claim, dict):
-            continue
-        cid = str(claim.get("id", "unnamed_claim"))
-        status = str(claim.get("conclusion_status", "undetermined")).strip().lower()
-        grades = claim.get("evidence_grades") or []
-        if isinstance(grades, str):
-            grades = [grades]
-        w = common.weakest_grade(grades)
-        if status == "holds" and not common.can_claim_holds(w):
-            violations.append(
-                {
-                    "code": "WEAKEST_EVIDENCE_VIOLATION",
-                    "claim_id": cid,
-                    "conclusion_status": status,
-                    "weakest_grade": w,
-                    "message": f"Claim {cid!r} has weakest evidence grade {w!r} (< B): forbidden to mark 'holds'",
-                }
-            )
-        op_lvl = claim.get("operating_level")
-        if op_lvl:
-            lvl_key = str(op_lvl).strip().upper()
-            min_g = common.OPERATING_LEVEL_MIN_EVIDENCE.get(lvl_key)
-            if min_g is None:
-                violations.append({"code": "INVALID_OPERATING_LEVEL", "claim_id": cid, "operating_level": op_lvl})
-            elif common.EVIDENCE_RANK[w] < common.EVIDENCE_RANK[min_g]:
-                violations.append(
-                    {
-                        "code": "OPERATING_LEVEL_EVIDENCE_INSUFFICIENT",
-                        "claim_id": cid,
-                        "operating_level": lvl_key,
-                        "weakest_grade": w,
-                        "required_min_grade": min_g,
-                    }
-                )
-    return {"passed": len(violations) == 0, "violations": violations}
-
-
-def _gate_hard_rule_before_opt(cfg: dict[str, Any]) -> dict[str, Any]:
-    violations: list[dict[str, Any]] = []
-    hard_rules = cfg.get("hard_rules") or []
-    candidates = cfg.get("candidates") or []
-    bom_edges = cfg.get("bom_edges") or []
-    ranked_ids = set(str(x) for x in (cfg.get("ranked_or_selected_candidates") or cfg.get("selected_candidates") or []))
-    fail_on_veto = bool(cfg.get("fail_on_veto", True))
-
-    vetoed: list[dict[str, Any]] = []
-
-    for cand in candidates:
-        if not isinstance(cand, dict):
-            continue
-        cid = str(cand.get("id", "unnamed"))
-        attrs = dict(cand)
-        # Optional BOM DFS penetration rollup
-        if bom_edges:
-            bom_substances = _bom_dfs_rollup(cid, bom_edges)
-            for sub, conc in bom_substances.items():
-                attrs[f"bom.{sub}"] = conc
-                if sub not in attrs:
-                    attrs[sub] = conc
-
-        for rule in hard_rules:
-            if not isinstance(rule, dict):
-                continue
-            rid = str(rule.get("id", "unnamed_rule"))
-            rule_failed = False
-
-            if "all_conditions" in rule:
-                conds = rule["all_conditions"] or []
-                all_matched = True
-                for c in conds:
-                    fld = str(c["field"])
-                    if fld not in attrs:
-                        all_matched = False
-                        break
-                    if not _eval_cmp(attrs[fld], str(c.get("op", "==")), c.get("threshold")):
-                        all_matched = False
-                        break
-                if bool(rule.get("forbidden", True)):
-                    rule_failed = all_matched
-                else:
-                    rule_failed = not all_matched
-            elif "field" in rule:
-                fld = str(rule["field"])
-                if fld not in attrs:
-                    if rule.get("missing_fails", True):
-                        rule_failed = True
-                else:
-                    ok = _eval_cmp(attrs[fld], str(rule.get("op", "==")), rule.get("threshold"))
-                    rule_failed = not ok
-
-            if rule_failed:
-                veto_rec = {
-                    "candidate_id": cid,
-                    "rule_id": rid,
-                    "reason": rule.get("description") or f"Failed hard rule {rid}",
-                }
-                vetoed.append(veto_rec)
-                if cid in ranked_ids:
-                    violations.append(
-                        {
-                            "code": "HARD_RULE_BYPASSED_INTO_OPTIMIZATION",
-                            **veto_rec,
-                            "message": (
-                                f"Candidate {cid!r} failed binary hard rule {rid!r} but entered weighted ranking/selection!"
-                            ),
-                        }
-                    )
-                elif fail_on_veto:
-                    violations.append({"code": "HARD_RULE_VETO", **veto_rec})
-
-    return {"passed": len(violations) == 0, "vetoed_candidates": vetoed, "violations": violations}
-
-
-def _scan_text_for_pii(text: str, source_tag: str) -> list[dict[str, Any]]:
-    hits: list[dict[str, Any]] = []
-    for kind, pat in (("cn_mobile", _CN_MOBILE_RE), ("cn_id_card", _CN_ID_RE), ("email", _EMAIL_RE)):
-        for m in pat.finditer(text):
-            tok = m.group(0)
-            masked = tok[:3] + "***" + tok[-2:] if len(tok) > 6 else "***"
-            hits.append({"code": "PII_LEAK_DETECTED", "pii_type": kind, "source": source_tag, "masked_sample": masked})
-    return hits
-
-
-def _gate_sample_audit_and_pii(
-    workspace: Path,
-    state: dict[str, Any],
-    data_rows: list[dict[str, Any]],
-    cfg: dict[str, Any],
-) -> dict[str, Any]:
-    violations: list[dict[str, Any]] = []
-
-    # 1. Scan data rows for unmasked PII
-    for idx, r in enumerate(data_rows, start=1):
-        for col, val in r.items():
-            if val is None:
-                continue
-            s = str(val)
-            if len(s) >= 5:
-                hits = _scan_text_for_pii(s, f"data:row{idx}:{col}")
-                violations.extend(hits)
-                if len(violations) >= 50:
-                    break
-        if len(violations) >= 50:
-            break
-
-    # 2. Scan explicit texts from cfg
-    for idx, txt in enumerate(cfg.get("texts") or [], start=1):
-        violations.extend(_scan_text_for_pii(str(txt), f"gates_input:texts[{idx}]"))
-
-    # 3. Scan 05_delivery/report.md if present (unless disabled)
-    if cfg.get("scan_report_pii", True):
-        rep_path = workspace / "05_delivery" / "report.md"
-        if rep_path.exists():
-            violations.extend(_scan_text_for_pii(rep_path.read_text(encoding="utf-8"), "05_delivery/report.md"))
-
-    # 4. Sample audit truthfulness check
-    audit_mode = state.get("audit_mode", "unverified")
-    if cfg.get("claims_human_audit") is True and audit_mode != "human_verified":
-        violations.append(
-            {
-                "code": "PSEUDO_HUMAN_AUDIT_CLAIM",
-                "audit_mode": audit_mode,
-                "message": f"Cannot claim human semantic audit when state.audit_mode={audit_mode!r}",
-            }
-        )
-
-    return {"passed": len(violations) == 0, "audit_mode": audit_mode, "violations": violations[:50]}
-
-
-def _gate_low_n(state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
-    violations: list[dict[str, Any]] = []
-    n_eff = cfg.get("n_eff")
-    if n_eff is None:
-        n_eff = state.get("n_eff")
-    methods = cfg.get("requested_methods") or cfg.get("methods") or []
-    if isinstance(methods, str):
-        methods = [methods]
-
-    if n_eff is not None:
-        n_val = int(n_eff)
-        for m in methods:
-            m_norm = str(m).strip().lower()
-            if n_val < 15 and m_norm in _LOW_N_LT15_FORBIDDEN:
-                violations.append(
-                    {
-                        "code": "LOW_N_ILLEGAL_METHOD",
-                        "n_eff": n_val,
-                        "method": m,
-                        "message": (
-                            f"N_eff={n_val} < 15 (Low-N M-Audit tier): method {m!r} is code-disabled; "
-                            "use accounting/definition bridge + non_causal_descriptive label."
-                        ),
-                    }
-                )
-            elif 15 <= n_val < 30 and m_norm in _LOW_N_15_29_FORBIDDEN:
-                violations.append(
-                    {
-                        "code": "LOW_N_ILLEGAL_METHOD",
-                        "n_eff": n_val,
-                        "method": m,
-                        "message": f"N_eff={n_val} in [15, 29] (Non-Parametric tier): method {m!r} is disabled.",
-                    }
-                )
-    return {"passed": len(violations) == 0, "n_eff": n_eff, "violations": violations}
-
-
-def _gate_conservation_and_freshness(workspace: Path, state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
-    violations: list[dict[str, Any]] = []
-    if state.get("stale") is True:
-        violations.append(
-            {
-                "code": "STALE_WORKSPACE_STATE",
-                "stale_reasons": state.get("stale_reasons", []),
-            }
-        )
-    track = str(state.get("track", "A")).upper()
-    if track != "B" and cfg.get("require_conservation_bridge", False):
-        cb = (state.get("gate_results") or {}).get("conservation_bridge")
-        if not cb or not cb.get("passed"):
-            violations.append(
-                {
-                    "code": "CONSERVATION_BRIDGE_NOT_PASSED",
-                    "message": "Track A study requires conservation_bridge.py to pass before advancing.",
-                }
-            )
-    return {"passed": len(violations) == 0, "track": track, "violations": violations}
-
-
-ALL_GATE_NAMES = (
-    "schema_and_pk_guard",
-    "missing_semantics_guard",
-    "denominator_and_coverage_guard",
-    "weakest_evidence_cap",
-    "hard_rule_before_opt_guard",
-    "sample_audit_and_pii_guard",
-    "low_n_guard",
-    "conservation_and_freshness_guard",
-)
 
 
 def action_check_gates(
@@ -1049,93 +667,49 @@ def action_check_gates(
     gates_input_path: Path | None = None,
     only: list[str] | None = None,
     read_only: bool = False,
+    require_approved: bool = False,
 ) -> tuple[dict[str, Any], int]:
-    ws = workspace.resolve()
-    spec = common.load_spec(ws)
-    state = common.load_state(ws)
+    return gates_engine.run_declarative_gates(
+        workspace=workspace,
+        data_source=data_source,
+        gates_input_path=gates_input_path,
+        only=only,
+        read_only=read_only,
+        require_approved=require_approved,
+    )
 
-    # Merge declarative gate config: study_spec.yaml -> gates_input overrides
-    cfg: dict[str, Any] = {}
-    if isinstance(spec.get("gates"), dict):
-        cfg.update(spec["gates"])
-    for top_key in ("hard_rules", "claims", "period_series", "intensity_checks", "methods"):
-        if top_key in spec and spec[top_key]:
-            cfg[top_key] = spec[top_key]
 
-    if gates_input_path is not None:
-        loaded = _normalize_json_value(common.load_structured_file(gates_input_path))
-        if not isinstance(loaded, dict):
-            raise ValueError(f"--gates-input must be a JSON/YAML object: {gates_input_path}")
-        cfg.update(loaded)
-
-    data_cols: list[str] = []
-    data_rows: list[dict[str, Any]] = []
-    if data_source:
-        data_cols, data_rows = common.load_rows(data_source, workspace=ws)
-    elif isinstance(cfg.get("records"), list) and cfg["records"]:
-        data_rows = [dict(r) for r in cfg["records"] if isinstance(r, dict)]
-        data_cols = list(dict.fromkeys(k for r in data_rows for k in r.keys()))
-
-    selected_gates = only if only else list(ALL_GATE_NAMES)
-    unknown = [g for g in selected_gates if g not in ALL_GATE_NAMES]
-    if unknown:
-        raise ValueError(f"Unknown gate name(s): {unknown}. Allowed: {ALL_GATE_NAMES}")
-
-    runners = {
-        "schema_and_pk_guard": lambda: _gate_schema_and_pk(data_cols, data_rows, cfg),
-        "missing_semantics_guard": lambda: _gate_missing_semantics(data_cols, data_rows, cfg),
-        "denominator_and_coverage_guard": lambda: _gate_denominator_and_coverage(cfg),
-        "weakest_evidence_cap": lambda: _gate_weakest_evidence_cap(cfg),
-        "hard_rule_before_opt_guard": lambda: _gate_hard_rule_before_opt(cfg),
-        "sample_audit_and_pii_guard": lambda: _gate_sample_audit_and_pii(ws, state, data_rows, cfg),
-        "low_n_guard": lambda: _gate_low_n(state, cfg),
-        "conservation_and_freshness_guard": lambda: _gate_conservation_and_freshness(ws, state, cfg),
-    }
-
-    gate_results: dict[str, Any] = {}
-    all_violations: list[dict[str, Any]] = []
-    all_triggers: list[str] = []
-
-    for g_name in selected_gates:
-        res = runners[g_name]()
-        gate_results[g_name] = res
-        for v in res.get("violations", []):
-            all_violations.append({"gate": g_name, **v})
-        for t in res.get("triggers", []):
-            if t not in all_triggers:
-                all_triggers.append(t)
-
-    passed = len(all_violations) == 0
-    state.setdefault("gate_results", {})["declarative_gates"] = {
-        "passed": passed,
-        "checked_at": common.utc_now_iso(),
-        "gates_run": selected_gates,
-        "violation_count": len(all_violations),
-        "triggers": all_triggers,
-    }
-    ro_fallback = read_only
-    if not read_only:
-        try:
-            common.save_state(ws, state)
-        except OSError as exc:
-            if _is_readonly_os_error(exc):
-                ro_fallback = True
-            else:
-                raise
-
-    report: dict[str, Any] = {
-        "ok": passed,
-        "passed": passed,
-        "action": "check_gates",
-        "workspace": str(ws),
-        "triggers": all_triggers,
-        "gates": gate_results,
-        "violation_count": len(all_violations),
-        "violations": all_violations,
-    }
-    if ro_fallback:
-        report["read_only_fallback"] = True
-    return report, (0 if passed else 1)
+def render_summary(action: str, result: dict[str, Any]) -> str:
+    status = "OK" if result.get("ok") else "FAIL"
+    if action == "approve":
+        if result.get("ok"):
+            return f"[APPROVE OK] spec_sha256={result.get('spec_sha256', '')[:12]} approver={result.get('approver')}"
+        return f"[APPROVE FAIL] {result.get('code')}: {result.get('error')}\n  next_step: {result.get('next_step', '')}"
+    if action == "record_acquisition":
+        if result.get("ok"):
+            e = result.get("entry") or {}
+            return f"[ACQUISITION OK] source_id={e.get('source_id')} path={e.get('path')} url={e.get('url')}"
+        return f"[ACQUISITION FAIL] {result.get('code')}: {result.get('violations')}\n  next_step: {result.get('next_step', '')}"
+    if action == "check_stale":
+        lines = [f"[CHECK_STALE {status}] stale={result.get('stale')} reasons={result.get('reason_count')}"]
+        for r in (result.get("reasons") or [])[:5]:
+            lines.append(f"  - {r.get('code')}: {r.get('asset') or r.get('key')}")
+        if result.get("next_step"):
+            lines.append(f"  next_step: {result['next_step']}")
+        return "\n".join(lines)
+    # check_gates
+    lines = [
+        f"[CHECK_GATES {status}] executed={result.get('executed_gate_count')} "
+        f"skipped={len(result.get('skipped_gates') or [])} violations={result.get('violation_count')} "
+        f"triggers={result.get('triggers') or []}"
+    ]
+    for w in result.get("warnings") or []:
+        lines.append(f"  [WARN] {w}")
+    for v in (result.get("violations") or [])[:6]:
+        lines.append(f"  [FAIL] {v.get('gate')}/{v.get('code')}: {v.get('message', '')}")
+    if result.get("next_step"):
+        lines.append(f"  next_step: {result['next_step']}")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -1154,7 +728,6 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Action to perform",
     )
-    # approve
     p.add_argument("--statement", default="", help="[approve] Substantive human approval statement")
     p.add_argument("--approver", default="human", help="[approve] Approver identity (default: human)")
     p.add_argument(
@@ -1163,20 +736,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="[approve|check_stale] Reference version lock JSON/file/key=value (repeatable)",
     )
-    # record_acquisition
     p.add_argument("--source-id", default="", help="[record_acquisition] Unique acquired source ID")
     p.add_argument("--category", default=None, help="[record_acquisition] Scope category tag")
     p.add_argument("--path", default=None, help="[record_acquisition] Local acquired file path")
     p.add_argument("--url", default=None, help="[record_acquisition] Source HTTP/HTTPS URL")
     p.add_argument("--note", default="", help="[record_acquisition] Acquisition provenance note")
-    # check_stale
     p.add_argument(
         "--current-ref-lock",
         action="append",
         default=None,
         help="[check_stale] Current external reference versions to compare against frozen lock",
     )
-    # check_gates
     p.add_argument("--data", default=None, help="[check_gates] Optional CSV/JSON path or sqlite://table")
     p.add_argument("--gates-input", default=None, help="[check_gates] Optional declarative gates JSON/YAML file")
     p.add_argument(
@@ -1189,6 +759,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="[check_stale|check_gates] Run without writing back to state.json/audit_report.json (for read-only sandboxes)",
     )
+    p.add_argument(
+        "--relay-mode",
+        action="store_true",
+        help="[check_stale] Treat omitted 00_raw/* inputs in unpacked relay bundles as not_in_relay while strictly verifying all present artifacts (auto-enabled when _control/relay_manifest.json exists)",
+    )
+    p.add_argument(
+        "--require-approved",
+        action="store_true",
+        help="[check_gates] Fail with exit 1 if study_spec.yaml has not been approved yet",
+    )
+    p.add_argument("--summary", action="store_true", help="Print concise summary instead of full JSON")
     return p
 
 
@@ -1217,7 +798,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.action == "check_stale":
             locks = (args.current_ref_lock or []) + (args.ref_lock or [])
-            result, code = action_check_stale(workspace=ws, ref_lock_args=locks or None, read_only=args.read_only)
+            result, code = action_check_stale(
+                workspace=ws,
+                ref_lock_args=locks or None,
+                read_only=args.read_only,
+                relay_mode=args.relay_mode,
+            )
         else:
             only_list = [x.strip() for x in args.only.split(",") if x.strip()] if args.only else None
             result, code = action_check_gates(
@@ -1226,12 +812,21 @@ def main(argv: list[str] | None = None) -> int:
                 gates_input_path=Path(args.gates_input) if args.gates_input else None,
                 only=only_list,
                 read_only=args.read_only,
+                require_approved=args.require_approved,
             )
     except Exception as exc:
-        print(json.dumps({"ok": False, "action": args.action, "error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        err = common.format_error_payload(
+            str(exc),
+            next_step="Verify --workspace is initialized and all CLI arguments match `--help`.",
+            action=args.action,
+        )
+        print(json.dumps(err, ensure_ascii=False, indent=2), file=sys.stderr)
         return 1
 
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.summary:
+        print(render_summary(args.action, result))
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     return code
 
 

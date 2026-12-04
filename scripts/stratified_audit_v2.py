@@ -3,15 +3,13 @@
 """
 Stratified Rule Audit v2 (stratified_audit_v2.py) — L0 Pure Python Stdlib.
 
-Fixes all legacy stratified_audit.py / validate_sample.py loopholes:
-  1. Full Python regex support (including negative lookaheads `(?!...)`) — NEVER calls `re.escape`!
+Features:
+  1. Full Python regex support (including negative lookaheads `(?!...)`) — NEVER calls `re.escape`.
   2. Samples BOTH matched positives (`--n-pos` per category) AND unmatched negatives (`--n-neg`)
      so both Precision AND Recall can be estimated.
   3. `sample` mode outputs `exceptions_and_overrides.csv` (and/or sqlite table) with empty
      `human_verdict` (TP/FP/TN/FN) and `human_note` columns and marks `audit_mode = "rule_only"`.
-  4. `score` mode verifies genuine human backfilling of `human_verdict`. If empty, incomplete,
-     or below thresholds, forces `audit_mode = "rule_only"` (forbidding human-review claims) and
-     exits 1 whenever `--require-human` or thresholds fail. Computes exact per-category & macro P/R/F1.
+  4. `score` mode verifies genuine human backfilling of `human_verdict` and computes exact per-category & macro P/R/F1.
 """
 from __future__ import annotations
 
@@ -141,11 +139,7 @@ def run_sample_mode(
         raise ValueError(f"Text column(s) {missing_cols} not found in input columns: {cols}")
 
     rules = load_regex_rules(rules_path)
-    # Register rule hash for staleness detection
-    try:
-        rule_key = str(rules_path.resolve().relative_to(ws))
-    except ValueError:
-        rule_key = str(rules_path.resolve())
+    rule_key = common.rel_path_or_str(rules_path, ws)
     state.setdefault("rule_hashes", {})[rule_key] = common.sha256_file(rules_path)
 
     pos_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -210,7 +204,6 @@ def run_sample_mode(
     chosen_neg = rng.sample(neg_bucket, k_neg) if k_neg > 0 else []
     sampled_rows.extend(chosen_neg)
 
-    # Persist output
     written_targets: list[str] = []
     if mode == "compact" or common.get_ws_db_path(ws).exists():
         conn = common.connect_ws_db(ws, init_schema=True)
@@ -251,9 +244,8 @@ def run_sample_mode(
             writer.writeheader()
             for r in sampled_rows:
                 writer.writerow(r)
-        written_targets.append(str(target_csv))
+        written_targets.append(common.rel_path_or_str(target_csv, ws))
 
-    # Until human verdicts are backfilled and scored, strictly force rule_only!
     state["audit_mode"] = "rule_only"
     state["audit_metrics"] = {
         "status": "pending_human_verdict",
@@ -277,7 +269,7 @@ def run_sample_mode(
         "seed": seed,
         "audit_mode": "rule_only",
         "outputs": written_targets,
-        "instructions": "Fill `human_verdict` with TP/FP (for POS rows) or TN/FN (for NEG rows), then run `--mode score`.",
+        "next_step": "Fill `human_verdict` with TP/FP (for POS rows) or TN/FN (for NEG rows), then run `--mode score`.",
     }
 
 
@@ -316,11 +308,11 @@ def run_score_mode(
     source_desc: str
     if audit_file is not None:
         _, rows = common.load_rows(audit_file, workspace=ws)
-        source_desc = str(audit_file)
+        source_desc = common.rel_path_or_str(audit_file, ws)
     elif (ws / "02_mappings" / "exceptions_and_overrides.csv").exists():
         p = ws / "02_mappings" / "exceptions_and_overrides.csv"
         _, rows = common.load_rows(p, workspace=ws)
-        source_desc = str(p)
+        source_desc = common.rel_path_or_str(p, ws)
     elif mode == "compact" or common.get_ws_db_path(ws).exists():
         _, rows = common.load_rows("sqlite://exceptions_and_overrides", workspace=ws)
         source_desc = "sqlite://exceptions_and_overrides"
@@ -339,6 +331,7 @@ def run_score_mode(
                 "audit_mode": "rule_only",
                 "error": "Audit sample table is empty",
                 "source": source_desc,
+                "next_step": "Run stratified_audit_v2.py --mode sample on a non-empty dataset first.",
             },
             1,
         )
@@ -346,7 +339,7 @@ def run_score_mode(
     total_rows = len(rows)
     filled_rows = 0
     invalid_verdicts: list[dict[str, Any]] = []
-    overall_counts = Counter()
+    overall_counts: Counter[str] = Counter()
     per_cat_counts: dict[str, Counter[str]] = defaultdict(Counter)
 
     pos_categories = sorted(
@@ -370,7 +363,6 @@ def run_score_mode(
         overall_counts[verdict] += 1
 
         if cat == NEGATIVE_BUCKET:
-            # Attribute FN back to a named category when unambiguous (single category or named in human_note)
             if verdict == "FN":
                 if len(pos_categories) == 1:
                     per_cat_counts[pos_categories[0]]["FN"] += 1
@@ -393,6 +385,7 @@ def run_score_mode(
                 "audit_mode": "rule_only",
                 "error": "Invalid human_verdict values found (must be TP, FP, TN, or FN)",
                 "invalid_verdicts": invalid_verdicts[:20],
+                "next_step": "Fix invalid human_verdict cells to TP/FP/TN/FN and re-run `--mode score`.",
             },
             1,
         )
@@ -405,7 +398,6 @@ def run_score_mode(
         c = per_cat_counts[cat]
         per_cat_metrics[cat] = _compute_prf(c["TP"], c["FP"], c["TN"], c["FN"])
 
-    # Macro average across positive categories
     macro_cats = [per_cat_metrics[c] for c in pos_categories if c in per_cat_metrics]
     prec_vals = [m["precision"] for m in macro_cats if m["precision"] is not None]
     rec_vals = [m["recall"] for m in macro_cats if m["recall"] is not None]
@@ -456,7 +448,7 @@ def run_score_mode(
     common.save_state(ws, state)
 
     should_fail = threshold_failed or (require_human and audit_mode != "human_verified")
-    report = {
+    report: dict[str, Any] = {
         "ok": not should_fail,
         "mode": "score",
         "source": source_desc,
@@ -469,7 +461,30 @@ def run_score_mode(
         "macro_avg": macro_avg,
         "warnings_or_failures": reasons,
     }
+    if should_fail:
+        report["next_step"] = "Complete all human_verdict annotations (TP/FP/TN/FN) and refine regex rules until P/R thresholds pass."
     return report, (1 if should_fail else 0)
+
+
+def render_summary(report: dict[str, Any]) -> str:
+    if report.get("mode") == "sample":
+        return (
+            f"[AUDIT SAMPLE OK] total_rows={report['total_input_rows']} unmatched={report['total_unmatched_rows']} "
+            f"sampled={report['sampled_total']} (neg={report['sampled_neg']}) audit_mode={report['audit_mode']}\n"
+            f"  outputs: {report['outputs']}\n"
+            f"  next_step: {report.get('next_step', '')}"
+        )
+    ov = report.get("overall") or {}
+    status = "PASS" if report.get("ok") else "FAIL"
+    lines = [
+        f"[AUDIT SCORE {status}] filled={report.get('filled_rows')}/{report.get('total_rows')} "
+        f"audit_mode={report.get('audit_mode')} P={ov.get('precision')} R={ov.get('recall')} F1={ov.get('f1')}"
+    ]
+    for r in report.get("warnings_or_failures", []):
+        lines.append(f"  - {r}")
+    if report.get("next_step"):
+        lines.append(f"  next_step: {report['next_step']}")
+    return "\n".join(lines)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -495,6 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exit 1 in score mode if human_verdict is empty/incomplete or audit_mode != human_verified",
     )
+    p.add_argument("--summary", action="store_true", help="Print concise summary instead of full JSON")
     return p
 
 
@@ -516,8 +532,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 audit_file=Path(args.audit_file) if args.audit_file else None,
             )
-            print(json.dumps(report, ensure_ascii=False, indent=2))
-            return 0
+            code = 0
         else:
             report, code = run_score_mode(
                 workspace=Path(args.workspace),
@@ -526,11 +541,19 @@ def main(argv: list[str] | None = None) -> int:
                 min_recall=args.min_recall,
                 require_human=args.require_human,
             )
-            print(json.dumps(report, ensure_ascii=False, indent=2))
-            return code
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        err = common.format_error_payload(
+            str(exc),
+            next_step="Verify --workspace, --input/--rules (for sample mode), or run `--mode sample` before `--mode score`.",
+        )
+        print(json.dumps(err, ensure_ascii=False, indent=2), file=sys.stderr)
         return 1
+
+    if args.summary:
+        print(render_summary(report))
+    else:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    return code
 
 
 if __name__ == "__main__":

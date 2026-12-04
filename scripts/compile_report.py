@@ -6,9 +6,10 @@ Deterministic Report Compiler & L0 Inline-SVG HTML Builder (compile_report.py) �
 Features:
   - Compiles `{{ metric.<id> }}` (with optional `:fmt`), `{{ ent.<id>.<attr> }}`,
     `{{ table.<id> }}` (straight from ground-truth tables), and `{{ chart.<id> }}`.
+  - Exact Decimal formatting via `Decimal.quantize(..., rounding=ROUND_HALF_UP)` (zero float rounding drift).
   - Fails immediately with `exit 1` if ANY placeholder is undefined or malformed.
   - Built-in pure-Python IBCS-styled SVG chart generator (`bar`, `hbar`, `line`, `bridge`)
-    requiring ZERO matplotlib / PIL / third-party libraries.
+    with clean 1/2/5 x 10^k Y-axis ticks and consistent bar-top formatting.
   - Emits zero-external-dependency single-file offline `report.html` with cross-OS CJK font stack.
 """
 from __future__ import annotations
@@ -19,7 +20,7 @@ import json
 import math
 import re
 import sys
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
@@ -38,12 +39,20 @@ CROSS_OS_FONT_STACK = (
 )
 
 # ---------------------------------------------------------------------------
-# 1. Value & Metric Formatting
+# 1. Exact Decimal Value & Metric Formatting (ROUND_HALF_UP)
 # ---------------------------------------------------------------------------
 
 
+def _quantize_half_up(d: Decimal, decimals: int) -> Decimal:
+    quantum = Decimal("1") if decimals == 0 else Decimal("1." + ("0" * decimals))
+    q = d.quantize(quantum, rounding=ROUND_HALF_UP)
+    if q == 0:
+        q = Decimal("0").quantize(quantum)
+    return q
+
+
 def format_metric_value(metric_entry: Any, fmt_override: str | None = None) -> str:
-    """Deterministically format a metric entry from factsheet['metrics']."""
+    """Deterministically format a metric entry from factsheet['metrics'] using Decimal ROUND_HALF_UP."""
     if isinstance(metric_entry, dict):
         if fmt_override is None and metric_entry.get("display") is not None:
             return str(metric_entry["display"])
@@ -66,41 +75,49 @@ def format_metric_value(metric_entry: Any, fmt_override: str | None = None) -> s
         return str(val)
 
     d = common.to_decimal(val)
-    f = float(d)
     fmt_clean = str(fmt).strip().lower()
 
     if fmt_clean == "int":
-        return f"{int(round(f)):,}"
+        return f"{int(_quantize_half_up(d, 0)):,}"
     if fmt_clean == "int_plain":
-        return f"{int(round(f))}"
+        return f"{int(_quantize_half_up(d, 0))}"
     if fmt_clean in ("f0", "f1", "f2", "f3", "f4"):
         dec = int(fmt_clean[1])
-        return f"{f:,.{dec}f}"
+        q = _quantize_half_up(d, dec)
+        return f"{q:,.{dec}f}"
     if fmt_clean in ("plain0", "plain1", "plain2", "plain3", "plain4"):
         dec = int(fmt_clean[5])
-        return f"{f:.{dec}f}"
+        q = _quantize_half_up(d, dec)
+        return f"{q:.{dec}f}"
     if fmt_clean in ("sign_f0", "sign_f1", "sign_f2"):
         dec = int(fmt_clean[-1])
-        return f"{f:+,.{dec}f}"
+        q = _quantize_half_up(d, dec)
+        return f"{q:+,.{dec}f}"
     if fmt_clean in ("pct0", "pct1", "pct2", "pct3"):
         dec = int(fmt_clean[3])
-        pct_val = f if scale == "pct" else f * 100.0
-        return f"{pct_val:.{dec}f}%"
+        pct_d = d if scale == "pct" else d * Decimal("100")
+        q = _quantize_half_up(pct_d, dec)
+        return f"{q:.{dec}f}%"
     if fmt_clean in ("pct_raw0", "pct_raw1", "pct_raw2"):
         dec = int(fmt_clean[-1])
-        return f"{f:.{dec}f}%"
+        q = _quantize_half_up(d, dec)
+        return f"{q:.{dec}f}%"
     if fmt_clean in ("sign_pct0", "sign_pct1", "sign_pct2"):
         dec = int(fmt_clean[-1])
-        pct_val = f if scale == "pct" else f * 100.0
-        return f"{pct_val:+.{dec}f}%"
+        pct_d = d if scale == "pct" else d * Decimal("100")
+        q = _quantize_half_up(pct_d, dec)
+        return f"{q:+.{dec}f}%"
     if fmt_clean == "cny":
-        return f"¥{f:,.2f}"
+        q = _quantize_half_up(d, 2)
+        return f"¥{q:,.2f}"
     if fmt_clean == "cny_int":
-        return f"¥{int(round(f)):,}"
+        return f"¥{int(_quantize_half_up(d, 0)):,}"
     if fmt_clean == "cny_wan":
-        return f"{f / 10000.0:,.2f}万元"
+        q = _quantize_half_up(d / Decimal("10000"), 2)
+        return f"{q:,.2f}万元"
     if fmt_clean == "usd":
-        return f"${f:,.2f}"
+        q = _quantize_half_up(d, 2)
+        return f"${q:,.2f}"
 
     raise ValueError(f"Unsupported metric format specifier: {fmt!r}")
 
@@ -169,7 +186,7 @@ def render_markdown_table(cols: list[str], rows: list[list[str]]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 3. Pure-Python IBCS Inline SVG Chart Generator (L0 Zero Dependency)
+# 3. Pure-Python IBCS Inline SVG Chart Generator (1/2/5 x 10^k Nice Ticks)
 # ---------------------------------------------------------------------------
 
 
@@ -177,14 +194,78 @@ def _svg_escape(text: Any) -> str:
     return html.escape(str(text), quote=True)
 
 
-def _fmt_num_short(val: float) -> str:
+def _nice_axis_ticks(v_min: float, v_max: float, target_ticks: int = 5) -> tuple[float, float, list[float], int]:
+    """Compute clean 1/2/5 * 10^k axis bounds, tick positions, and consistent decimal precision."""
+    if v_max == v_min:
+        if v_max == 0:
+            v_min, v_max = 0.0, 1.0
+        elif v_max > 0:
+            v_min = 0.0
+        else:
+            v_max = 0.0
+    raw_span = abs(v_max - v_min) or 1.0
+    raw_step = raw_span / max(target_ticks - 1, 1)
+    mag = 10.0 ** math.floor(math.log10(raw_step))
+    norm = raw_step / mag
+    if norm <= 1.0:
+        nice_mult = 1.0
+    elif norm <= 2.0:
+        nice_mult = 2.0
+    elif norm <= 5.0:
+        nice_mult = 5.0
+    else:
+        nice_mult = 10.0
+    step = nice_mult * mag
+
+    axis_min = math.floor(v_min / step) * step
+    axis_max = math.ceil(v_max / step) * step
+    if v_min >= 0.0:
+        axis_min = max(0.0, axis_min)
+    if v_max <= 0.0:
+        axis_max = min(0.0, axis_max)
+    # Ensure breathing room above max bar / below min bar for value labels
+    if v_max > 0 and (axis_max - v_max) < step * 0.25:
+        axis_max += step
+    if v_min < 0 and (v_min - axis_min) < step * 0.25:
+        axis_min -= step
+
+    ticks: list[float] = []
+    cur = axis_min
+    guard = 0
+    while cur <= axis_max + step * 1e-6 and guard < 20:
+        ticks.append(0.0 if abs(cur) < 1e-12 else round(cur, 10))
+        cur += step
+        guard += 1
+
+    if step >= 1.0:
+        dec = 0
+    else:
+        dec = max(1, min(3, -int(math.floor(math.log10(step)))))
+    return axis_min, axis_max, ticks, dec
+
+
+def _series_decimal_precision(values: list[float]) -> int:
+    """Choose a single consistent decimal precision for all bar/point data labels in a chart."""
+    if not values:
+        return 0
+    if all(abs(v - round(v)) < 1e-6 for v in values):
+        return 0
+    if all(abs(v * 10 - round(v * 10)) < 1e-5 for v in values):
+        return 1
+    return 2
+
+
+def _fmt_chart_num(val: float, dec: int | None = None) -> str:
     if abs(val) >= 1_000_000:
-        return f"{val / 1_000_000:.2f}M"
-    if abs(val) >= 10_000 and abs(val) == int(abs(val)):
-        return f"{int(val):,}"
+        q = _quantize_half_up(Decimal(str(val)) / Decimal("1000000"), 2)
+        return f"{q:.2f}M"
+    if dec is not None:
+        q = _quantize_half_up(Decimal(str(val)), dec)
+        return f"{q:,.{dec}f}"
     if abs(val - round(val)) < 1e-6:
-        return f"{int(round(val)):,}"
-    return f"{val:,.2f}"
+        return f"{int(_quantize_half_up(Decimal(str(val)), 0)):,}"
+    q = _quantize_half_up(Decimal(str(val)), 2)
+    return f"{q:,.2f}"
 
 
 def render_svg_chart(spec: dict[str, Any]) -> str:
@@ -216,7 +297,16 @@ def _svg_header(width: int, height: int, title: str, subtitle: str, unit: str) -
         parts.append(
             f'<text x="24" y="30" font-size="15" font-weight="700" fill="#0F172A">{_svg_escape(title)}</text>'
         )
-    sub_line = " · ".join(x for x in (subtitle, f"单位: {unit}" if unit else "") if x)
+    unit_clean = unit.strip()
+    subtitle_clean = subtitle.strip()
+    if unit_clean and (
+        "单位" in subtitle_clean
+        or f"({unit_clean})" in subtitle_clean
+        or f"（{unit_clean}）" in subtitle_clean
+    ):
+        sub_line = subtitle_clean
+    else:
+        sub_line = " · ".join(x for x in (subtitle_clean, f"单位: {unit_clean}" if unit_clean else "") if x)
     if sub_line:
         parts.append(
             f'<text x="24" y="50" font-size="11.5" fill="#64748B">{_svg_escape(sub_line)}</text>'
@@ -232,30 +322,26 @@ def _svg_bar(spec: dict[str, Any], title: str, subtitle: str, unit: str, width: 
         return f'<div class="chart-empty">Chart `{_svg_escape(title)}`: invalid bar data</div>'
 
     parts = _svg_header(width, height, title, subtitle, unit)
-    ml, mr, mt, mb = 60, 28, 72, 64
+    ml, mr, mt, mb = 64, 28, 72, 64
     pw, ph = width - ml - mr, height - mt - mb
 
     v_min = min(0.0, min(values))
     v_max = max(0.0, max(values))
-    span = (v_max - v_min) or 1.0
-    v_max_pad = v_max + span * 0.14 if v_max > 0 else 0.0
-    v_min_pad = v_min - span * 0.12 if v_min < 0 else 0.0
-    total_span = (v_max_pad - v_min_pad) or 1.0
+    axis_min, axis_max, ticks, tick_dec = _nice_axis_ticks(v_min, v_max, target_ticks=5)
+    val_dec = _series_decimal_precision(values)
+    total_span = (axis_max - axis_min) or 1.0
 
     def y_of(v: float) -> float:
-        return mt + (v_max_pad - v) / total_span * ph
+        return mt + (axis_max - v) / total_span * ph
 
     y0 = y_of(0.0)
-    # Subtle horizontal gridlines
-    for tick_i in range(5):
-        tv = v_min_pad + total_span * tick_i / 4.0
+    for tv in ticks:
         ty = y_of(tv)
         parts.append(f'<line x1="{ml}" y1="{ty:.1f}" x2="{width - mr}" y2="{ty:.1f}" stroke="#F1F5F9" stroke-width="1"/>')
         parts.append(
-            f'<text x="{ml - 8}" y="{ty + 4:.1f}" text-anchor="end" font-size="10.5" fill="#64748B">{_svg_escape(_fmt_num_short(tv))}</text>'
+            f'<text x="{ml - 8}" y="{ty + 4:.1f}" text-anchor="end" font-size="10.5" fill="#64748B">{_svg_escape(_fmt_chart_num(tv, tick_dec))}</text>'
         )
 
-    # Zero baseline
     parts.append(f'<line x1="{ml}" y1="{y0:.1f}" x2="{width - mr}" y2="{y0:.1f}" stroke="#475569" stroke-width="1.4"/>')
 
     n = len(values)
@@ -271,7 +357,7 @@ def _svg_bar(spec: dict[str, Any], title: str, subtitle: str, unit: str, width: 
         parts.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bw:.1f}" height="{bh:.1f}" fill="{fill}" rx="2"/>')
         lbl_y = by - 6 if val >= 0 else by + bh + 13
         parts.append(
-            f'<text x="{cx:.1f}" y="{lbl_y:.1f}" text-anchor="middle" font-size="11" font-weight="600" fill="#1E293B">{_svg_escape(_fmt_num_short(val))}</text>'
+            f'<text x="{cx:.1f}" y="{lbl_y:.1f}" text-anchor="middle" font-size="11" font-weight="600" fill="#1E293B">{_svg_escape(_fmt_chart_num(val, val_dec))}</text>'
         )
         short_lab = lab if len(lab) <= 12 else lab[:11] + "…"
         parts.append(
@@ -297,10 +383,12 @@ def _svg_hbar(spec: dict[str, Any], title: str, subtitle: str, unit: str, width:
 
     v_min = min(0.0, min(values))
     v_max = max(0.0, max(values))
-    span = (v_max - v_min) or 1.0
+    axis_min, axis_max, _, _ = _nice_axis_ticks(v_min, v_max, target_ticks=4)
+    val_dec = _series_decimal_precision(values)
+    span = (axis_max - axis_min) or 1.0
 
     def x_of(v: float) -> float:
-        return ml + (v - v_min) / span * pw
+        return ml + (v - axis_min) / span * pw
 
     x0 = x_of(0.0)
     parts.append(f'<line x1="{x0:.1f}" y1="{mt}" x2="{x0:.1f}" y2="{height - mb}" stroke="#475569" stroke-width="1.4"/>')
@@ -322,7 +410,7 @@ def _svg_hbar(spec: dict[str, Any], title: str, subtitle: str, unit: str, width:
         lbl_x = bx + bw + 6 if val >= 0 else bx - 6
         anchor = "start" if val >= 0 else "end"
         parts.append(
-            f'<text x="{lbl_x:.1f}" y="{cy + 4:.1f}" text-anchor="{anchor}" font-size="11" font-weight="600" fill="#1E293B">{_svg_escape(_fmt_num_short(val))}</text>'
+            f'<text x="{lbl_x:.1f}" y="{cy + 4:.1f}" text-anchor="{anchor}" font-size="11" font-weight="600" fill="#1E293B">{_svg_escape(_fmt_chart_num(val, val_dec))}</text>'
         )
 
     parts.append("</svg>")
@@ -346,27 +434,24 @@ def _svg_line(spec: dict[str, Any], title: str, subtitle: str, unit: str, width:
         return f'<div class="chart-empty">Chart `{_svg_escape(title)}`: empty line values</div>'
 
     parts = _svg_header(width, height, title, subtitle, unit)
-    ml, mr, mt, mb = 60, 88, 72, 56
+    ml, mr, mt, mb = 64, 92, 72, 56
     pw, ph = width - ml - mr, height - mt - mb
 
-    v_min = min(all_vals)
-    v_max = max(all_vals)
-    pad = ((v_max - v_min) or abs(v_max) or 1.0) * 0.14
-    lo, hi = v_min - pad, v_max + pad
-    span = (hi - lo) or 1.0
+    axis_min, axis_max, ticks, tick_dec = _nice_axis_ticks(min(all_vals), max(all_vals), target_ticks=5)
+    val_dec = _series_decimal_precision(all_vals)
+    span = (axis_max - axis_min) or 1.0
 
     def x_of(i: int) -> float:
         return ml + (pw * i / max(len(labels) - 1, 1))
 
     def y_of(v: float) -> float:
-        return mt + (hi - v) / span * ph
+        return mt + (axis_max - v) / span * ph
 
-    for tick_i in range(5):
-        tv = lo + span * tick_i / 4.0
+    for tv in ticks:
         ty = y_of(tv)
         parts.append(f'<line x1="{ml}" y1="{ty:.1f}" x2="{width - mr}" y2="{ty:.1f}" stroke="#F1F5F9" stroke-width="1"/>')
         parts.append(
-            f'<text x="{ml - 8}" y="{ty + 4:.1f}" text-anchor="end" font-size="10.5" fill="#64748B">{_svg_escape(_fmt_num_short(tv))}</text>'
+            f'<text x="{ml - 8}" y="{ty + 4:.1f}" text-anchor="end" font-size="10.5" fill="#64748B">{_svg_escape(_fmt_chart_num(tv, tick_dec))}</text>'
         )
 
     if ref_line is not None:
@@ -398,13 +483,13 @@ def _svg_line(spec: dict[str, Any], title: str, subtitle: str, unit: str, width:
             continue
         poly = " ".join(f"{px:.1f},{py:.1f}" for px, py, _ in pts)
         parts.append(f'<polyline fill="none" stroke="{color}" stroke-width="2.4" points="{poly}"/>')
-        for px, py, fv in pts:
+        for px, py, _ in pts:
             parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.6" fill="{color}" stroke="#FFFFFF" stroke-width="1.2"/>')
         last_x, last_y, last_v = pts[-1]
         sname = str(s.get("name", ""))
         parts.append(
             f'<text x="{last_x + 8:.1f}" y="{last_y + 4:.1f}" font-size="10.5" font-weight="600" fill="{color}">'
-            f'{_svg_escape(sname + " " if sname else "")}{_svg_escape(_fmt_num_short(last_v))}</text>'
+            f'{_svg_escape(sname + " " if sname else "")}{_svg_escape(_fmt_chart_num(last_v, val_dec))}</text>'
         )
 
     parts.append("</svg>")
@@ -416,7 +501,6 @@ def _svg_bridge(spec: dict[str, Any], title: str, subtitle: str, unit: str, widt
     if not steps:
         return f'<div class="chart-empty">Chart `{_svg_escape(title)}`: empty bridge steps</div>'
 
-    # Compute waterfall bar intervals: kind in ('total', 'delta')
     bars: list[dict[str, Any]] = []
     running = 0.0
     for idx, st in enumerate(steps):
@@ -434,18 +518,23 @@ def _svg_bridge(spec: dict[str, Any], title: str, subtitle: str, unit: str, widt
         bars.append({"label": lab, "value": val, "kind": kind, "y0": y0, "y1": y1, "color": color})
 
     all_y = [0.0] + [b["y0"] for b in bars] + [b["y1"] for b in bars]
-    v_min, v_max = min(all_y), max(all_y)
-    span = (v_max - v_min) or 1.0
-    lo = v_min - (span * 0.12 if v_min < 0 else 0.0)
-    hi = v_max + span * 0.16
-    total_span = (hi - lo) or 1.0
+    axis_min, axis_max, ticks, tick_dec = _nice_axis_ticks(min(all_y), max(all_y), target_ticks=5)
+    val_dec = _series_decimal_precision([b["value"] for b in bars])
+    total_span = (axis_max - axis_min) or 1.0
 
     parts = _svg_header(width, height, title, subtitle, unit)
     ml, mr, mt, mb = 64, 28, 72, 68
     pw, ph = width - ml - mr, height - mt - mb
 
     def y_of(v: float) -> float:
-        return mt + (hi - v) / total_span * ph
+        return mt + (axis_max - v) / total_span * ph
+
+    for tv in ticks:
+        ty = y_of(tv)
+        parts.append(f'<line x1="{ml}" y1="{ty:.1f}" x2="{width - mr}" y2="{ty:.1f}" stroke="#F1F5F9" stroke-width="1"/>')
+        parts.append(
+            f'<text x="{ml - 8}" y="{ty + 4:.1f}" text-anchor="end" font-size="10.5" fill="#64748B">{_svg_escape(_fmt_chart_num(tv, tick_dec))}</text>'
+        )
 
     y_zero = y_of(0.0)
     parts.append(f'<line x1="{ml}" y1="{y_zero:.1f}" x2="{width - mr}" y2="{y_zero:.1f}" stroke="#475569" stroke-width="1.3"/>')
@@ -461,7 +550,6 @@ def _svg_bridge(spec: dict[str, Any], title: str, subtitle: str, unit: str, widt
         bot_y = y_of(min(b["y0"], b["y1"]))
         bh = max(bot_y - top_y, 2.0)
         parts.append(f'<rect x="{bx:.1f}" y="{top_y:.1f}" width="{bw:.1f}" height="{bh:.1f}" fill="{b["color"]}" rx="2"/>')
-        # Connector to next bar
         if i + 1 < n:
             next_bx = ml + slot * (i + 1.5) - bw / 2.0
             conn_y = y_of(b["y1"])
@@ -469,7 +557,8 @@ def _svg_bridge(spec: dict[str, Any], title: str, subtitle: str, unit: str, widt
                 f'<line x1="{bx + bw:.1f}" y1="{conn_y:.1f}" x2="{next_bx:.1f}" y2="{conn_y:.1f}" '
                 f'stroke="#94A3B8" stroke-width="1" stroke-dasharray="3,3"/>'
             )
-        val_txt = (_fmt_num_short(b["value"]) if b["kind"] == "total" else (f"+{_fmt_num_short(b['value'])}" if b["value"] >= 0 else _fmt_num_short(b["value"])))
+        formatted_v = _fmt_chart_num(b["value"], val_dec)
+        val_txt = formatted_v if b["kind"] == "total" else (f"+{formatted_v}" if b["value"] >= 0 else formatted_v)
         lbl_y = top_y - 6 if b["y1"] >= b["y0"] else bot_y + 13
         parts.append(
             f'<text x="{cx:.1f}" y="{lbl_y:.1f}" text-anchor="middle" font-size="11" font-weight="600" fill="{b["color"]}">{_svg_escape(val_txt)}</text>'
@@ -528,7 +617,6 @@ def compile_markdown(
 
     def _replace(match: re.Match[str]) -> str:
         raw_expr = match.group(1).strip()
-        # Split optional format specifier: metric.foo:pct1
         if ":" in raw_expr:
             expr, fmt = raw_expr.split(":", 1)
             expr = expr.strip()
@@ -612,13 +700,9 @@ def compile_markdown(
 
 def _render_inline_md(text: str) -> str:
     escaped = html.escape(text)
-    # Inline code
     escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
-    # Bold
     escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
-    # Italic
     escaped = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", escaped)
-    # Markdown links [label](url)
     escaped = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', escaped)
     return escaped
 
@@ -639,33 +723,28 @@ def markdown_to_offline_html(
         line = lines[i]
         stripped = line.strip()
 
-        # Chart marker
         cm = _CHART_MARKER_RE.match(stripped)
         if cm:
             cid = cm.group(1)
             if cid in charts_map:
                 body_parts.append(f'<figure class="chart-block">{render_svg_chart(charts_map[cid])}</figure>')
                 placed_charts.add(cid)
-            # Skip immediately following fallback markdown quote `> *[Chart: ...]*`
             if i + 1 < n and lines[i + 1].strip().startswith("> *[Chart:"):
                 i += 2
             else:
                 i += 1
             continue
 
-        # Blank line
         if not stripped:
             i += 1
             continue
 
-        # Multi-line or single-line HTML comment (excluding CHART markers already handled above)
         if stripped.startswith("<!--"):
             while i < n and "-->" not in lines[i]:
                 i += 1
             i += 1
             continue
 
-        # Fenced code block
         if stripped.startswith("```"):
             code_lines: list[str] = []
             i += 1
@@ -676,13 +755,11 @@ def markdown_to_offline_html(
             body_parts.append(f"<pre><code>{html.escape(chr(10).join(code_lines))}</code></pre>")
             continue
 
-        # Horizontal rule
         if stripped in ("---", "***", "___"):
             body_parts.append("<hr/>")
             i += 1
             continue
 
-        # Headings
         hm = re.match(r"^(#{1,4})\s+(.*)$", stripped)
         if hm:
             lvl = len(hm.group(1))
@@ -690,7 +767,6 @@ def markdown_to_offline_html(
             i += 1
             continue
 
-        # GFM Table
         if stripped.startswith("|") and stripped.endswith("|") and i + 1 < n and re.match(
             r"^\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|$", lines[i + 1].strip()
         ):
@@ -719,7 +795,6 @@ def markdown_to_offline_html(
             body_parts.append("".join(t_html))
             continue
 
-        # Blockquote / Callout
         if stripped.startswith(">"):
             q_lines: list[str] = []
             while i < n and lines[i].strip().startswith(">"):
@@ -739,7 +814,6 @@ def markdown_to_offline_html(
             body_parts.append(f'<blockquote class="callout {callout_cls}">{hdr}<div>{inner}</div></blockquote>')
             continue
 
-        # Unordered list
         if re.match(r"^[-*+]\s+", stripped):
             items: list[str] = []
             while i < n and re.match(r"^\s*[-*+]\s+", lines[i]):
@@ -748,7 +822,6 @@ def markdown_to_offline_html(
             body_parts.append("<ul>" + "".join(f"<li>{_render_inline_md(it)}</li>" for it in items) + "</ul>")
             continue
 
-        # Ordered list
         if re.match(r"^\d+\.\s+", stripped):
             items = []
             while i < n and re.match(r"^\s*\d+\.\s+", lines[i]):
@@ -757,7 +830,6 @@ def markdown_to_offline_html(
             body_parts.append("<ol>" + "".join(f"<li>{_render_inline_md(it)}</li>" for it in items) + "</ol>")
             continue
 
-        # Paragraph
         para_lines = [stripped]
         i += 1
         while (
@@ -770,7 +842,6 @@ def markdown_to_offline_html(
             i += 1
         body_parts.append(f"<p>{_render_inline_md(' '.join(para_lines))}</p>")
 
-    # Append any charts provided via --charts-json not explicitly placed via {{ chart.<id> }}
     unplaced = [cid for cid in charts_map if cid not in placed_charts]
     if unplaced:
         body_parts.append("<h2>Charts Appendix</h2>")
@@ -868,19 +939,19 @@ def compile_report(
 
     if errors:
         return (
-            {
-                "ok": False,
-                "code": "UNRESOLVED_PLACEHOLDER_ERROR",
-                "error_count": len(errors),
-                "errors": errors,
-            },
+            common.format_error_payload(
+                f"Failed to compile report template ({len(errors)} placeholder error(s)).",
+                next_step="Define all missing metrics/entities/tables/charts in factsheet.json or remove unused placeholders from the template.",
+                code="UNRESOLVED_PLACEHOLDER_ERROR",
+                error_count=len(errors),
+                errors=errors,
+            ),
             1,
         )
 
     out_md.parent.mkdir(parents=True, exist_ok=True)
     out_md.write_text(compiled_md, encoding="utf-8")
 
-    # Derive title from first H1 or study_id
     h1_match = re.search(r"^#\s+(.+)$", compiled_md, re.MULTILINE)
     doc_title = h1_match.group(1).strip() if h1_match else str(factsheet.get("study_id", "Quantitative Research Report"))
 
@@ -888,16 +959,16 @@ def compile_report(
     out_html.parent.mkdir(parents=True, exist_ok=True)
     out_html.write_text(html_doc, encoding="utf-8")
 
-    # Register compiled artifacts in state.json if initialized
     state_path = common.control_dir(ws) / "state.json"
     if state_path.exists():
         state = common.load_state(ws)
         now = common.utc_now_iso()
-        for key, p in (("report_md", out_md.resolve()), ("report_html", out_html.resolve())):
-            try:
-                rel = str(p.relative_to(ws))
-            except ValueError:
-                rel = str(p)
+        for key, p in (
+            ("report_md", out_md.resolve()),
+            ("report_html", out_html.resolve()),
+            ("factsheet", factsheet_path.resolve()),
+        ):
+            rel = common.rel_path_or_str(p, ws)
             state.setdefault("artifacts", {})[key] = {
                 "path": rel,
                 "sha256": common.sha256_file(p),
@@ -910,17 +981,33 @@ def compile_report(
         {
             "ok": True,
             "workspace": str(ws),
-            "template": str(template_path),
-            "factsheet": str(factsheet_path),
-            "out_md": str(out_md),
-            "out_html": str(out_html),
+            "template": common.rel_path_or_str(template_path, ws),
+            "factsheet": common.rel_path_or_str(factsheet_path, ws),
+            "out_md": common.rel_path_or_str(out_md, ws),
+            "out_html": common.rel_path_or_str(out_html, ws),
             "bindings_count": len(bindings),
             "charts_rendered": len(charts_map),
             "md_sha256": common.sha256_file(out_md),
             "html_sha256": common.sha256_file(out_html),
+            "next_step": f"Run verify_factsheet_v2.py --workspace {ws} --report {out_md} --factsheet {factsheet_path} --template {template_path}.",
         },
         0,
     )
+
+
+def render_summary(res: dict[str, Any]) -> str:
+    if res.get("ok"):
+        return (
+            f"[COMPILE OK] bindings={res['bindings_count']} charts={res['charts_rendered']} "
+            f"md={res['out_md']} html={res['out_html']}\n"
+            f"  next_step: {res.get('next_step', '')}"
+        )
+    lines = [f"[COMPILE FAIL] {res.get('code')}: {res.get('error')}"]
+    for e in (res.get("errors") or [])[:8]:
+        lines.append(f"  - {e}")
+    if res.get("next_step"):
+        lines.append(f"  next_step: {res['next_step']}")
+    return "\n".join(lines)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -933,6 +1020,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-md", required=True, help="Output compiled Markdown report path")
     p.add_argument("--out-html", required=True, help="Output single-file offline HTML report path")
     p.add_argument("--charts-json", default=None, help="Optional JSON/YAML chart specs for pure-Python inline SVG")
+    p.add_argument("--summary", action="store_true", help="Print concise summary instead of full JSON")
     return p
 
 
@@ -949,10 +1037,17 @@ def main(argv: list[str] | None = None) -> int:
             charts_json=Path(args.charts_json) if args.charts_json else None,
         )
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        err = common.format_error_payload(
+            str(exc),
+            next_step="Verify --template, --factsheet, and --charts-json paths and syntax.",
+        )
+        print(json.dumps(err, ensure_ascii=False, indent=2), file=sys.stderr)
         return 1
 
-    print(json.dumps(res, ensure_ascii=False, indent=2))
+    if args.summary:
+        print(render_summary(res))
+    else:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
     return code
 
 
